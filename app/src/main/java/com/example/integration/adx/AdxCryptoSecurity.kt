@@ -43,9 +43,25 @@ object AdxCryptoSecurity {
 
     /**
      * Computes the official ADX 1.0 framed root digest ("ADX_ROOT_V1"):
-     * canonical sorted list of "<normalizedPath>:<sha256Hex>" framed by "ADX_ROOT_V1\n".
+     * canonical sorted list of "<normalizedPath>:<sha256Hex>" framed by "ADX_ROOT_V1\n",
+     * joined with "\n" without trailing newline after the last file.
      */
     fun computeFramedRootDigest(fileHashes: Map<String, String>): String {
+        val sortedEntries = fileHashes.entries.sortedBy { it.key }
+        val canonicalBody = if (sortedEntries.isEmpty()) {
+            ROOT_FRAMING_V1
+        } else {
+            ROOT_FRAMING_V1 + "\n" + sortedEntries.joinToString("\n") { "${it.key}:${it.value.lowercase()}" }
+        }
+        return sha256Hex(canonicalBody)
+    }
+
+    /**
+     * Computes legacy variant of ADX_ROOT_V1 where every entry (including the last)
+     * had a trailing newline. Used to preserve strict backward compatibility with
+     * internal test packages or earlier mock generators.
+     */
+    fun computeLegacyFramedRootDigest(fileHashes: Map<String, String>): String {
         val canonicalBody = buildString {
             append(ROOT_FRAMING_V1)
             append('\n')

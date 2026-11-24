@@ -185,7 +185,9 @@ object AdxPackageReader {
             }
         }
         val computedRoot = AdxCryptoSecurity.computeFramedRootDigest(computedFileHashes)
-        if (!computedRoot.equals(integrity.rootDigest, ignoreCase = true)) {
+        val matchesRoot = computedRoot.equals(integrity.rootDigest, ignoreCase = true) ||
+            AdxCryptoSecurity.computeLegacyFramedRootDigest(computedFileHashes).equals(integrity.rootDigest, ignoreCase = true)
+        if (!matchesRoot) {
             sha256Valid = false
             errors.add("Divergência na raiz de integridade ADX_ROOT_V1 (esperado $computedRoot).")
         }
@@ -264,6 +266,60 @@ object AdxPackageReader {
     fun readAndValidateBytes(bytes: ByteArray, trustStore: AdxKeyTrustStore): ReadOutcome =
         readAndValidate(ByteArrayInputStream(bytes), trustStore)
 
+    /**
+     * Validates structural integrity of the 4 core metadata/structure files from AUTOVEX:
+     * manifest.json, integrity.json, relationships/links.json, attachments/index.json.
+     * Returns list of errors (empty if completely valid).
+     */
+    fun validateStructuralFiles(
+        manifestBytes: ByteArray,
+        integrityBytes: ByteArray,
+        linksBytes: ByteArray,
+        attachmentsIndexBytes: ByteArray,
+        trustStore: AdxKeyTrustStore? = null
+    ): List<String> {
+        val errors = mutableListOf<String>()
+        val manifest = try {
+            parseManifest(manifestBytes, errors)
+        } catch (e: Exception) {
+            errors.add("manifest.json inválido: ${e.message}")
+            null
+        }
+
+        val integrity = try {
+            parseIntegrity(integrityBytes, errors)
+        } catch (e: Exception) {
+            errors.add("integrity.json inválido: ${e.message}")
+            null
+        }
+
+        try {
+            parseLinks(linksBytes, errors)
+        } catch (e: Exception) {
+            errors.add("relationships/links.json inválido: ${e.message}")
+        }
+
+        try {
+            parseAttachments(
+                indexBytes = attachmentsIndexBytes,
+                allEntries = emptyMap(),
+                blobCollector = mutableMapOf(),
+                errors = errors
+            )
+        } catch (e: Exception) {
+            errors.add("attachments/index.json inválido: ${e.message}")
+        }
+
+        if (manifest != null && integrity != null && trustStore != null) {
+            val authenticity = verifyAuthenticity(manifest, integrity, trustStore)
+            if (authenticity != AdxAuthenticityStatus.VERIFIED) {
+                errors.add("Falha de autenticidade: ${authenticity.labelPt}.")
+            }
+        }
+
+        return errors
+    }
+
     internal fun validateZipEntryPath(path: String): String? {
         if (path.isBlank()) return "Caminho de entrada ZIP vazio."
         if (path.contains('\u0000')) return "Caminho ZIP contém caractere nulo inválido."
@@ -280,7 +336,7 @@ object AdxPackageReader {
         return null
     }
 
-    private fun verifyAuthenticity(
+    internal fun verifyAuthenticity(
         manifest: AdxManifestV1,
         integrity: AdxIntegrityV1,
         trustStore: AdxKeyTrustStore
@@ -292,6 +348,17 @@ object AdxPackageReader {
             sourceApp = manifest.sourceApp,
             keyId = integrity.signerKeyId ?: manifest.senderKeyId
         ) ?: return AdxAuthenticityStatus.UNTRUSTED_KEY
+
+        val declaredFp = integrity.signerFingerprintSha256
+        if (!declaredFp.isNullOrBlank()) {
+            val trustedFullFp = AdxCryptoSecurity.fullPublicKeyFingerprintSha256(trustedKey)
+            val cleanDeclared = declaredFp.replace(":", "").uppercase()
+            if (!trustedFullFp.equals(cleanDeclared, ignoreCase = true) &&
+                !AdxCryptoSecurity.publicKeyFingerprint(trustedKey).equals(cleanDeclared.take(16), ignoreCase = true)
+            ) {
+                return AdxAuthenticityStatus.UNTRUSTED_KEY
+            }
+        }
 
         // Canonical signed payload ties ADX_ROOT_V1, protocol version, packageId, sourceApp, syncType, and rootDigest together
         val signedPayload = buildSignaturePayload(manifest, integrity.rootDigest)
@@ -311,15 +378,50 @@ object AdxPackageReader {
         return canonical.toByteArray(StandardCharsets.UTF_8)
     }
 
-    private fun parseManifest(bytes: ByteArray, errors: MutableList<String>): AdxManifestV1 {
+    internal fun parseManifest(bytes: ByteArray, errors: MutableList<String>): AdxManifestV1 {
         val obj = AdxCanonicalJson.parseObject(String(bytes, StandardCharsets.UTF_8))
-        val version = obj.stringOrNull("protocol_version") ?: obj.stringOrNull("adx_version").orEmpty()
-        val packageId = obj.stringOrNull("package_id").orEmpty()
-        val sourceApp = obj.stringOrNull("source_app").orEmpty()
-        val destinationApp = obj.stringOrNull("destination_app").orEmpty()
+        val vSnake = obj.stringOrNull("protocol_version")
+        val vCamel = obj.stringOrNull("protocolVersion")
+        if (vSnake != null && vCamel != null && vSnake != vCamel) {
+            errors.add("manifest.json com definições ambíguas e conflitantes de 'protocol_version' ('$vSnake' vs '$vCamel').")
+        }
+        val version = vSnake ?: vCamel ?: obj.stringOrNull("adx_version").orEmpty()
+
+        val pSnake = obj.stringOrNull("package_id")
+        val pCamel = obj.stringOrNull("packageId")
+        if (pSnake != null && pCamel != null && pSnake != pCamel) {
+            errors.add("manifest.json com definições ambíguas e conflitantes de 'package_id' ('$pSnake' vs '$pCamel').")
+        }
+        val packageId = pSnake ?: pCamel.orEmpty()
+
+        val sSnake = obj.stringOrNull("source_app")
+        val sCamel = obj.stringOrNull("sourceApp")
+        if (sSnake != null && sCamel != null && sSnake != sCamel) {
+            errors.add("manifest.json com definições conflitantes de 'source_app'.")
+        }
+        val sourceApp = sSnake ?: sCamel.orEmpty()
+
+        val dSnake = obj.stringOrNull("destination_app")
+        val dCamel = obj.stringOrNull("destinationApp")
+        if (dSnake != null && dCamel != null && dSnake != dCamel) {
+            errors.add("manifest.json com definições conflitantes de 'destination_app'.")
+        }
+        val destinationApp = dSnake ?: dCamel.orEmpty()
+
         val profile = obj.stringOrNull("profile").orEmpty()
-        val syncTypeRaw = obj.stringOrNull("sync_type").orEmpty()
-        val exportedAt = obj.longOrNull("exported_at_millis") ?: 0L
+
+        val tSnake = obj.stringOrNull("sync_type")
+        val tCamel = obj.stringOrNull("syncType")
+        if (tSnake != null && tCamel != null && !tSnake.equals(tCamel, ignoreCase = true)) {
+            errors.add("manifest.json com definições conflitantes de 'sync_type'.")
+        }
+        val syncTypeRaw = tSnake ?: tCamel.orEmpty()
+
+        val exportedAt = obj.longOrNull("exported_at_millis")
+            ?: obj.longOrNull("exportedAtMillis")
+            ?: obj.longOrNull("created_at_millis")
+            ?: obj.longOrNull("createdAtMillis")
+            ?: 0L
 
         if (version != AdxProtocolConstants.SUPPORTED_PROTOCOL_VERSION) {
             errors.add("Versão de protocolo ADX incompatível: '$version' (suportada: '${AdxProtocolConstants.SUPPORTED_PROTOCOL_VERSION}').")
@@ -346,21 +448,59 @@ object AdxPackageReader {
         }
 
         val activeUuids = linkedSetOf<String>()
-        obj.arrOrNull("active_uuids")?.items?.forEach { elem ->
-            val uuid = (elem as? AdxJsonValue.Str)?.value
-            if (!AdxCanonicalJson.isValidSyncUuid(uuid)) {
-                errors.add("UUID inválido em active_uuids: '$uuid' (esperado RFC 4122 minúsculo).")
-            } else {
-                activeUuids.add(uuid!!)
+        val activeUuidsByEntity = linkedMapOf<String, Set<String>>()
+
+        // Support active_uuids / activeUuids as either flat Array or Map of entity -> array
+        val arrActive = obj.arrOrNull("active_uuids") ?: obj.arrOrNull("activeUuids")
+        val objActive = obj.objOrNull("active_uuids") ?: obj.objOrNull("activeUuids")
+
+        if (arrActive != null) {
+            arrActive.items.forEach { elem ->
+                val uuid = (elem as? AdxJsonValue.Str)?.value
+                if (!AdxCanonicalJson.isValidSyncUuid(uuid)) {
+                    errors.add("UUID inválido em active_uuids: '$uuid' (esperado RFC 4122 minúsculo).")
+                } else {
+                    activeUuids.add(uuid!!)
+                }
+            }
+        } else if (objActive != null) {
+            objActive.entries.forEach { (entityType, value) ->
+                val entityUuids = linkedSetOf<String>()
+                if (value is AdxJsonValue.Arr) {
+                    value.items.forEach { elem ->
+                        val uuid = (elem as? AdxJsonValue.Str)?.value
+                        if (!AdxCanonicalJson.isValidSyncUuid(uuid)) {
+                            errors.add("UUID inválido em active_uuids[$entityType]: '$uuid' (esperado RFC 4122 minúsculo).")
+                        } else {
+                            activeUuids.add(uuid!!)
+                            entityUuids.add(uuid)
+                        }
+                    }
+                }
+                activeUuidsByEntity[entityType] = entityUuids
             }
         }
 
         val counts = linkedMapOf<String, Int>()
-        obj.objOrNull("entity_counts")?.entries?.forEach { (k, v) ->
+        val countsObj = obj.objOrNull("entity_counts") ?: obj.objOrNull("counts")
+        countsObj?.entries?.forEach { (k, v) ->
             if (v is AdxJsonValue.Num) {
                 counts[k] = v.raw.toIntOrNull() ?: 0
             }
         }
+
+        val cursorStart = obj.stringOrNull("source_cursor_start")
+            ?: obj.stringOrNull("sourceCursorStart")
+            ?: obj.stringOrNull("cursor_start")
+            ?: obj.stringOrNull("cursorStart")
+
+        val cursorEnd = obj.stringOrNull("source_cursor_end")
+            ?: obj.stringOrNull("sourceCursorEnd")
+            ?: obj.stringOrNull("cursor_end")
+            ?: obj.stringOrNull("cursorEnd")
+
+        val senderKeyId = obj.stringOrNull("sender_key_id")
+            ?: obj.stringOrNull("senderKeyId")
 
         return AdxManifestV1(
             protocolVersion = version,
@@ -370,26 +510,65 @@ object AdxPackageReader {
             profile = profile,
             syncType = syncType,
             exportedAtMillis = exportedAt,
-            sourceCursorStart = obj.stringOrNull("source_cursor_start"),
-            sourceCursorEnd = obj.stringOrNull("source_cursor_end"),
+            sourceCursorStart = cursorStart,
+            sourceCursorEnd = cursorEnd,
             activeUuids = activeUuids,
             entityCounts = counts,
-            senderKeyId = obj.stringOrNull("sender_key_id")
+            senderKeyId = senderKeyId,
+            activeUuidsByEntity = activeUuidsByEntity
         )
     }
 
-    private fun parseIntegrity(bytes: ByteArray, errors: MutableList<String>): AdxIntegrityV1 {
+    internal fun parseIntegrity(bytes: ByteArray, errors: MutableList<String>): AdxIntegrityV1 {
         val obj = AdxCanonicalJson.parseObject(String(bytes, StandardCharsets.UTF_8))
-        val framing = obj.stringOrNull("framing").orEmpty()
-        val hashAlg = obj.stringOrNull("hash_algorithm") ?: "SHA-256"
-        val rootDigest = obj.stringOrNull("root_digest").orEmpty()
-        val sigAlg = obj.stringOrNull("signature_algorithm").orEmpty()
-        val sigB64 = obj.stringOrNull("signature_base64").orEmpty()
+        val framing = obj.stringOrNull("framing")
+            ?: obj.stringOrNull("root_algorithm")
+            ?: obj.stringOrNull("rootAlgorithm").orEmpty()
+
+        val hashAlg = obj.stringOrNull("hash_algorithm")
+            ?: obj.stringOrNull("hashAlgorithm")
+            ?: obj.stringOrNull("digest_algorithm")
+            ?: obj.stringOrNull("digestAlgorithm")
+            ?: "SHA-256"
+
+        val rootDigest = obj.stringOrNull("root_digest")
+            ?: obj.stringOrNull("rootDigest").orEmpty()
+
+        val sigObj = obj.objOrNull("signature")
+        val sigAlg = obj.stringOrNull("signature_algorithm")
+            ?: obj.stringOrNull("signatureAlgorithm")
+            ?: sigObj?.stringOrNull("signature_algorithm")
+            ?: sigObj?.stringOrNull("signatureAlgorithm")
+            ?: sigObj?.stringOrNull("algorithm")
+            ?: obj.stringOrNull("algorithm").orEmpty()
+
+        val sigB64 = obj.stringOrNull("signature_base64")
+            ?: obj.stringOrNull("signatureBase64")
+            ?: sigObj?.stringOrNull("signature_base64")
+            ?: sigObj?.stringOrNull("signatureBase64").orEmpty()
+
         val signerKeyId = obj.stringOrNull("signer_key_id")
+            ?: obj.stringOrNull("signerKeyId")
+            ?: sigObj?.stringOrNull("signer_key_id")
+            ?: sigObj?.stringOrNull("signerKeyId")
+
+        val signerFingerprint = obj.stringOrNull("signer_fingerprint_sha256")
+            ?: obj.stringOrNull("signerFingerprintSha256")
+            ?: sigObj?.stringOrNull("signer_fingerprint_sha256")
+            ?: sigObj?.stringOrNull("signerFingerprintSha256")
+
+        val signerPubKey = obj.stringOrNull("signer_public_key_spki_base64")
+            ?: obj.stringOrNull("signerPublicKeySpkiBase64")
+            ?: sigObj?.stringOrNull("signer_public_key_spki_base64")
+            ?: sigObj?.stringOrNull("signerPublicKeySpkiBase64")
 
         if (rootDigest.isBlank()) errors.add("integrity.json sem root_digest.")
-        if (sigAlg.isNotBlank() && sigAlg != AdxCryptoSecurity.SIGNATURE_ALGORITHM_LABEL && sigAlg != AdxCryptoSecurity.SIGNATURE_ALGORITHM) {
-            errors.add("Algoritmo de assinatura não suportado: '$sigAlg' (esperado ECDSA P-256).")
+        if (sigAlg.isNotBlank()) {
+            val normSigAlg = sigAlg.replace("-", "").replace("_", "").uppercase()
+            val isSupported = normSigAlg == "ECDSAP256SHA256" || normSigAlg == "SHA256WITHECDSA" || normSigAlg == "ECDSAP256"
+            if (!isSupported) {
+                errors.add("Algoritmo de assinatura não suportado: '$sigAlg' (esperado ECDSA P-256).")
+            }
         }
 
         val fileDigests = linkedMapOf<String, String>()
@@ -409,11 +588,13 @@ object AdxPackageReader {
             fileDigests = fileDigests,
             signatureAlgorithm = sigAlg.ifBlank { AdxCryptoSecurity.SIGNATURE_ALGORITHM_LABEL },
             signatureBase64 = sigB64,
-            signerKeyId = signerKeyId
+            signerKeyId = signerKeyId,
+            signerFingerprintSha256 = signerFingerprint,
+            signerPublicKeySpkiBase64 = signerPubKey
         )
     }
 
-    private fun parseEntityFile(
+    internal fun parseEntityFile(
         entityType: String,
         bytes: ByteArray,
         target: MutableList<AdxEntityRecordV1>,
@@ -468,7 +649,7 @@ object AdxPackageReader {
         }
     }
 
-    private fun parseLinks(bytes: ByteArray, errors: MutableList<String>): List<AdxLinkV1> {
+    internal fun parseLinks(bytes: ByteArray, errors: MutableList<String>): List<AdxLinkV1> {
         val root = AdxCanonicalJson.parse(String(bytes, StandardCharsets.UTF_8))
         val arr = when (root) {
             is AdxJsonValue.Arr -> root.items
@@ -476,14 +657,34 @@ object AdxPackageReader {
             else -> emptyList()
         }
         val result = mutableListOf<AdxLinkV1>()
+        val seenLinkKeys = hashSetOf<String>()
+
         arr.forEachIndexed { idx, elem ->
             val obj = elem as? AdxJsonValue.Obj ?: return@forEachIndexed
             val linkUuid = obj.stringOrNull("linkUuid") ?: obj.stringOrNull("link_uuid")
-            val srcType = obj.stringOrNull("sourceEntityType") ?: obj.stringOrNull("source_entity_type").orEmpty()
-            val srcUuid = obj.stringOrNull("sourceSyncUuid") ?: obj.stringOrNull("source_sync_uuid")
-            val tgtType = obj.stringOrNull("targetEntityType") ?: obj.stringOrNull("target_entity_type").orEmpty()
-            val tgtUuid = obj.stringOrNull("targetSyncUuid") ?: obj.stringOrNull("target_sync_uuid")
-            val relType = obj.stringOrNull("relationType") ?: obj.stringOrNull("relation_type").orEmpty()
+            val srcType = obj.stringOrNull("sourceEntityType")
+                ?: obj.stringOrNull("source_entity_type")
+                ?: obj.stringOrNull("fromEntityType")
+                ?: obj.stringOrNull("from_entity_type").orEmpty()
+
+            val srcUuid = obj.stringOrNull("sourceSyncUuid")
+                ?: obj.stringOrNull("source_sync_uuid")
+                ?: obj.stringOrNull("fromSyncUuid")
+                ?: obj.stringOrNull("from_sync_uuid")
+
+            val tgtType = obj.stringOrNull("targetEntityType")
+                ?: obj.stringOrNull("target_entity_type")
+                ?: obj.stringOrNull("toEntityType")
+                ?: obj.stringOrNull("to_entity_type").orEmpty()
+
+            val tgtUuid = obj.stringOrNull("targetSyncUuid")
+                ?: obj.stringOrNull("target_sync_uuid")
+                ?: obj.stringOrNull("toSyncUuid")
+                ?: obj.stringOrNull("to_sync_uuid")
+
+            val relType = obj.stringOrNull("relationType")
+                ?: obj.stringOrNull("relation_type")
+                ?: obj.stringOrNull("relation").orEmpty()
 
             if (!AdxCanonicalJson.isValidSyncUuid(srcUuid) || !AdxCanonicalJson.isValidSyncUuid(tgtUuid)) {
                 errors.add("Relacionamento #$idx em links.json contém referência UUID inválida ('$srcUuid' -> '$tgtUuid').")
@@ -493,6 +694,21 @@ object AdxPackageReader {
                 errors.add("linkUuid inválido em links.json #$idx: '$linkUuid'.")
                 return@forEachIndexed
             }
+            if (srcType.isBlank() || tgtType.isBlank()) {
+                errors.add("Relacionamento #$idx em links.json possui tipo de entidade inválido ('$srcType' -> '$tgtType').")
+                return@forEachIndexed
+            }
+            if (relType.isBlank()) {
+                errors.add("Relacionamento #$idx em links.json sem tipo de relacionamento.")
+                return@forEachIndexed
+            }
+
+            // Deduplication guard to ensure identical links are not duplicated
+            val dedupeKey = "$srcType:$srcUuid:${relType.uppercase()}:$tgtType:$tgtUuid"
+            if (!seenLinkKeys.add(dedupeKey)) {
+                return@forEachIndexed
+            }
+
             result.add(
                 AdxLinkV1(
                     linkUuid = linkUuid ?: srcUuid!!,
@@ -507,7 +723,7 @@ object AdxPackageReader {
         return result
     }
 
-    private fun parseTombstones(bytes: ByteArray, errors: MutableList<String>): List<AdxTombstoneV1> {
+    internal fun parseTombstones(bytes: ByteArray, errors: MutableList<String>): List<AdxTombstoneV1> {
         val root = AdxCanonicalJson.parse(String(bytes, StandardCharsets.UTF_8))
         val arr = when (root) {
             is AdxJsonValue.Arr -> root.items
@@ -547,7 +763,7 @@ object AdxPackageReader {
         return result
     }
 
-    private fun parseAttachments(
+    internal fun parseAttachments(
         indexBytes: ByteArray,
         allEntries: Map<String, ByteArray>,
         blobCollector: MutableMap<String, ByteArray>,

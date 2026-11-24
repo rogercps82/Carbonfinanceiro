@@ -82,7 +82,8 @@ data class AdxManifestV1(
     val sourceCursorEnd: String? = null,
     val activeUuids: Set<String> = emptySet(),
     val entityCounts: Map<String, Int> = emptyMap(),
-    val senderKeyId: String? = null
+    val senderKeyId: String? = null,
+    val activeUuidsByEntity: Map<String, Set<String>> = emptyMap()
 )
 
 data class AdxIntegrityV1(
@@ -92,7 +93,9 @@ data class AdxIntegrityV1(
     val fileDigests: Map<String, String>,
     val signatureAlgorithm: String,
     val signatureBase64: String,
-    val signerKeyId: String? = null
+    val signerKeyId: String? = null,
+    val signerFingerprintSha256: String? = null,
+    val signerPublicKeySpkiBase64: String? = null
 )
 
 data class AdxEntityRecordV1(
