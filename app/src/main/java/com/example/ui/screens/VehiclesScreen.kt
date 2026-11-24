@@ -34,7 +34,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Route
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Toll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -536,7 +536,7 @@ private fun ReimbursementPlate(
                 if (item.status == ReimbursementStatus.PENDING_DUE) {
                     MetallicButton(
                         text = "Solicitar",
-                        icon = Icons.Default.Send,
+                        icon = Icons.AutoMirrored.Filled.Send,
                         tone = FinancialTone.TELEMETRY,
                         onClick = onRequest,
                         modifier = Modifier.weight(1f)

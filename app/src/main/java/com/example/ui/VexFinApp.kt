@@ -41,12 +41,12 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DirectionsCar
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -115,7 +115,7 @@ private data class NavItem(
 
 private val mainNavItems = listOf(
     NavItem(VexFinRoutes.DASHBOARD, "Painel", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
-    NavItem(VexFinRoutes.TRANSACTIONS, "Fluxo", Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong),
+    NavItem(VexFinRoutes.TRANSACTIONS, "Fluxo", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
     NavItem(VexFinRoutes.ACCOUNTS, "Contas", Icons.Filled.AccountBalance, Icons.Outlined.AccountBalance),
     NavItem(VexFinRoutes.VEHICLES, "Veículos", Icons.Filled.DirectionsCar, Icons.Outlined.DirectionsCar),
     NavItem(VexFinRoutes.REPORTS, "ADX", Icons.Filled.Analytics, Icons.Outlined.Analytics)

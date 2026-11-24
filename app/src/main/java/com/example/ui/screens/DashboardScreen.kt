@@ -32,7 +32,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LayersClear
-import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Science
@@ -462,7 +462,7 @@ fun DashboardScreen(
                         amountCents = summary.accountsReceivableCents,
                         subtitleLabel = "Pendentes",
                         subtitleValue = null,
-                        icon = Icons.Default.ReceiptLong,
+                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
                         accent = SteelAccent.EMERALD,
                         tone = if (summary.accountsReceivableCents > 0L) FinancialTone.POSITIVE else FinancialTone.NEUTRAL,
                         modifier = Modifier
