@@ -111,6 +111,7 @@ private enum class ReportTab(val label: String) {
     EVOLUTION_BALANCE("Evolução & Saldo"),
     PROJECTION("Projeção"),
     RECURRING_TOP("Recorrentes & Top"),
+    VEHICLES_REIMB("Veículos & Reemb."),
     INDICATORS_ADX("Indicadores & ADX")
 }
 
@@ -225,6 +226,7 @@ fun ReportsAdxScreen(
             ReportTab.EVOLUTION_BALANCE -> listOf(PdfReportSection.EVOLUTION, PdfReportSection.BALANCE_HISTORY)
             ReportTab.PROJECTION -> listOf(PdfReportSection.PROJECTED_CASH_FLOW)
             ReportTab.RECURRING_TOP -> listOf(PdfReportSection.RECURRING, PdfReportSection.TOP_EXPENSES)
+            ReportTab.VEHICLES_REIMB -> listOf(PdfReportSection.DRE, PdfReportSection.CATEGORIES)
             ReportTab.INDICATORS_ADX -> listOf(PdfReportSection.HISTORICAL_INDICATORS)
         }
     }
@@ -257,7 +259,9 @@ fun ReportsAdxScreen(
                     report = report,
                     accounts = state.accounts,
                     categories = state.categories,
-                    transactions = state.transactions
+                    transactions = state.transactions,
+                    vehicleEvents = state.vehicleEvents,
+                    reimbursements = state.reimbursements
                 )
                 val artifact = withContext(Dispatchers.IO) {
                     val dir = ReportShareManager.resolveExportDirectory(context)
@@ -289,7 +293,9 @@ fun ReportsAdxScreen(
                     report = report,
                     accounts = state.accounts,
                     categories = state.categories,
-                    transactions = state.transactions
+                    transactions = state.transactions,
+                    vehicleEvents = state.vehicleEvents,
+                    reimbursements = state.reimbursements
                 )
                 val artifact = withContext(Dispatchers.IO) {
                     val dir = ReportShareManager.resolveExportDirectory(context)
@@ -698,6 +704,22 @@ fun ReportsAdxScreen(
                     }
                 }
 
+                ReportTab.VEHICLES_REIMB -> {
+                    item(key = "vehicle_reconciliation_section") {
+                        VehicleReconciliationSection(
+                            reconciliation = report.vehicleReconciliation,
+                            periodSummaryLabel = activePeriodLabel
+                        )
+                    }
+                    if (report.vehicleReconciliation.weeklyCycles.isNotEmpty()) {
+                        item(key = "report_weekly_cycles") {
+                            WeeklyReimbursementCyclesCard(
+                                cycles = report.vehicleReconciliation.weeklyCycles
+                            )
+                        }
+                    }
+                }
+
                 ReportTab.INDICATORS_ADX -> {
                     item(key = "historical_indicators_section") {
                         HistoricalIndicatorsSection(report = report.historicalIndicators)
@@ -1023,12 +1045,14 @@ fun ReportsAdxScreen(
 
         // Stage 3C Export PDF / CSV & Native Android Share Dialog
         exportDialogInitialFormat?.let { initialFmt ->
-            val exportCtx = remember(report, state.accounts, state.categories, state.transactions) {
+            val exportCtx = remember(report, state.accounts, state.categories, state.transactions, state.vehicleEvents, state.reimbursements) {
                 ReportExportContext(
                     report = report,
                     accounts = state.accounts,
                     categories = state.categories,
-                    transactions = state.transactions
+                    transactions = state.transactions,
+                    vehicleEvents = state.vehicleEvents,
+                    reimbursements = state.reimbursements
                 )
             }
             ReportExportDialog(

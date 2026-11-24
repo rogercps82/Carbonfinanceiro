@@ -300,7 +300,7 @@ class AdxIntegrationGateway(
         is AdxPayloadItem.FuelRecord -> VehicleEventEntity(
             vehicleId = vehicleId,
             costType = VehicleCostType.FUEL,
-            tripMode = TripMode.PERSONAL,
+            tripMode = tripMode,
             description = fuelStation.ifBlank { "Abastecimento ADX" },
             liters = liters,
             totalAmountCents = amountCents,
@@ -312,7 +312,7 @@ class AdxIntegrationGateway(
         is AdxPayloadItem.MaintenanceRecord -> VehicleEventEntity(
             vehicleId = vehicleId,
             costType = VehicleCostType.MAINTENANCE,
-            tripMode = TripMode.PERSONAL,
+            tripMode = tripMode,
             description = serviceSummary,
             totalAmountCents = amountCents,
             eventDateMillis = eventDateMillis,
@@ -323,7 +323,7 @@ class AdxIntegrationGateway(
         is AdxPayloadItem.TollRecord -> VehicleEventEntity(
             vehicleId = vehicleId,
             costType = VehicleCostType.TOLL,
-            tripMode = TripMode.PERSONAL,
+            tripMode = tripMode,
             description = plazaName.ifBlank { "Pedágio ADX" },
             totalAmountCents = amountCents,
             tollSource = originalTollSource,
@@ -335,7 +335,7 @@ class AdxIntegrationGateway(
         is AdxPayloadItem.OperationalExpenseRecord -> VehicleEventEntity(
             vehicleId = vehicleId,
             costType = VehicleCostType.OPERATIONAL,
-            tripMode = TripMode.PERSONAL,
+            tripMode = tripMode,
             description = description,
             totalAmountCents = amountCents,
             eventDateMillis = eventDateMillis,

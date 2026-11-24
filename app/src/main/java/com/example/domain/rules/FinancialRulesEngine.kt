@@ -22,6 +22,9 @@ import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.TripMode
 import com.example.domain.model.VehicleCostType
+import com.example.domain.model.WeeklyReimbursementCycle
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 import kotlin.math.roundToLong
 
@@ -170,7 +173,7 @@ object FinancialRulesEngine {
 
     /**
      * Reimbursement business rule:
-     * - WORK trips generate reimbursement = distanceKm * ratePerKmCents.
+     * - WORK trips generate reimbursement = distanceKm * ratePerKmCents using BigDecimal HALF_UP.
      * - PERSONAL trips NEVER generate reimbursement (returns 0L).
      */
     fun calculateReimbursementDueCents(
@@ -180,8 +183,19 @@ object FinancialRulesEngine {
     ): Long {
         if (tripMode == TripMode.PERSONAL) return 0L
         if (distanceKm <= 0.0 || ratePerKmCents <= 0L) return 0L
-        return (distanceKm * ratePerKmCents).roundToLong()
+        return BigDecimal.valueOf(distanceKm)
+            .multiply(BigDecimal.valueOf(ratePerKmCents))
+            .setScale(0, RoundingMode.HALF_UP)
+            .toLong()
     }
+
+    /**
+     * Mandatory rule (Section 14): Vehicle maintenance represents operational cost ONLY and
+     * NEVER generates reimbursements, receivables, revenue, or payout forecasts.
+     */
+    fun isReimbursableVehicleCostType(costType: VehicleCostType): Boolean =
+        costType != VehicleCostType.MAINTENANCE &&
+            (costType == VehicleCostType.TRIP || costType == VehicleCostType.TOLL)
 
     /**
      * Resolves reimbursement lifecycle state from separate Due, Requested, and Received counters.
@@ -348,13 +362,15 @@ object FinancialRulesEngine {
         val financialResultProjected = periodIncomePlanned - periodExpensePlanned
 
         // 3. Accounts Payable & Receivable (remaining unpaid/unreceived planned balance)
+        // Exclude INCOME transactions already linked to a ReimbursementEntity (reimbursementId != null)
+        // so PARTIALLY_RECEIVED reimbursements with a PARTIALLY_SETTLED TransactionEntity are NEVER double-counted.
         val accountsPayable = activeTransactions
             .filter { it.type == TransactionType.EXPENSE }
             .filter { it.status == TransactionStatus.PLANNED || it.status == TransactionStatus.DUE || it.status == TransactionStatus.PARTIALLY_SETTLED }
             .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
 
-        val accountsReceivable = activeTransactions
-            .filter { it.type == TransactionType.INCOME }
+        val operationalReceivableCents = activeTransactions
+            .filter { it.type == TransactionType.INCOME && it.reimbursementId.isNullOrBlank() }
             .filter { it.status == TransactionStatus.PLANNED || it.status == TransactionStatus.DUE || it.status == TransactionStatus.PARTIALLY_SETTLED }
             .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
 
@@ -419,11 +435,17 @@ object FinancialRulesEngine {
             rangeEnd = rangeEnd
         )
 
-        // 7. Reimbursements & Vehicle Operational Costs (separated from personal expenses)
+        // 7. Reimbursements & Vehicle Operational Costs (separated between WORK and PERSONAL)
         val periodVehicleEvents = vehicleEvents.filter {
             !it.isLegacyAggregated && it.eventDateMillis in rangeStart..rangeEnd
         }
-        val totalVehicleCosts = periodVehicleEvents.sumOf { it.totalAmountCents }
+        val workVehicleCosts = periodVehicleEvents
+            .filter { it.tripMode == TripMode.WORK }
+            .sumOf { it.totalAmountCents }
+        val personalVehicleCosts = periodVehicleEvents
+            .filter { it.tripMode == TripMode.PERSONAL }
+            .sumOf { it.totalAmountCents }
+        val totalVehicleCosts = workVehicleCosts + personalVehicleCosts
         val totalVehicleKm = periodVehicleEvents.sumOf { it.distanceKm }
         val costPerKmCents = if (totalVehicleKm > 0.0) {
             (totalVehicleCosts / totalVehicleKm).roundToLong()
@@ -434,9 +456,20 @@ object FinancialRulesEngine {
         val reimbursementsPendingDue = reimbursements.sumOf {
             (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L)
         }
+        val reimbursementPendingUnrequested = reimbursements
+            .filter { it.status == ReimbursementStatus.PENDING_DUE }
+            .sumOf { (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L) }
         val reimbursementsRequested = reimbursements
             .filter { it.status == ReimbursementStatus.REQUESTED || it.status == ReimbursementStatus.PARTIALLY_RECEIVED }
             .sumOf { (it.amountRequestedCents - it.amountReceivedCents).coerceAtLeast(0L) }
+
+        // Total Accounts Receivable = operational non-reimbursement receivables + net pending reimbursements (counted ONCE)
+        val accountsReceivable = operationalReceivableCents + reimbursementsPendingDue
+
+        val weeklyReimbursementCycles = computeWeeklyReimbursementCycles(
+            reimbursements = reimbursements,
+            vehicleEvents = vehicleEvents
+        )
 
         val savingsRate = if (periodIncomeEffective > 0L) {
             ((periodIncomeEffective - periodExpenseEffective).toFloat() / periodIncomeEffective.toFloat()) * 100f
@@ -477,8 +510,146 @@ object FinancialRulesEngine {
             plannedExpensesByCategory = plannedExpensesByCategory,
             monthlyEvolution = monthlyEvolution,
             cashFlowTimeline = cashFlowTimeline,
-            hasDemoData = transactions.any { it.isDemoData } || accounts.any { it.isDemoData }
+            hasDemoData = transactions.any { it.isDemoData } || accounts.any { it.isDemoData },
+            operationalReceivableCents = operationalReceivableCents,
+            reimbursementPendingUnrequestedCents = reimbursementPendingUnrequested,
+            workVehicleCostsCents = workVehicleCosts,
+            personalVehicleCostsCents = personalVehicleCosts,
+            weeklyReimbursementCycles = weeklyReimbursementCycles
         )
+    }
+
+    /**
+     * Resolves the canonical Weekly Reimbursement Cycle window for any event timestamp:
+     * - Reference week: Monday 00:00:00.000 through Sunday 23:59:59.999
+     * - Expected payment date: Friday of the following week (12:00:00.000)
+     */
+    fun resolveWeeklyCycleWindow(eventMillis: Long): Triple<Long, Long, Long> {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = eventMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
+        val daysSinceMonday = when (dayOfWeek) {
+            Calendar.MONDAY -> 0
+            Calendar.TUESDAY -> 1
+            Calendar.WEDNESDAY -> 2
+            Calendar.THURSDAY -> 3
+            Calendar.FRIDAY -> 4
+            Calendar.SATURDAY -> 5
+            Calendar.SUNDAY -> 6
+            else -> 0
+        }
+        cal.add(Calendar.DAY_OF_MONTH, -daysSinceMonday)
+        val weekStart = cal.timeInMillis
+
+        val endCal = (cal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_MONTH, 7)
+            add(Calendar.MILLISECOND, -1)
+        }
+        val weekEnd = endCal.timeInMillis
+
+        val payCal = (cal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_MONTH, 11) // Monday + 11 days = following week's Friday
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return Triple(weekStart, weekEnd, payCal.timeInMillis)
+    }
+
+    /**
+     * Groups KM and Toll reimbursements into independent Weekly Cycles (Monday-Sunday -> following Friday).
+     * Forecasted payment on Friday never represents effective cash inflow until actually received.
+     */
+    fun computeWeeklyReimbursementCycles(
+        reimbursements: List<ReimbursementEntity>,
+        vehicleEvents: List<VehicleEventEntity>,
+        referenceDateOverrides: Map<String, Long> = emptyMap()
+    ): List<WeeklyReimbursementCycle> {
+        if (reimbursements.isEmpty()) return emptyList()
+        val eventsById = vehicleEvents.associateBy { it.id }
+
+        data class Bucket(
+            val weekStart: Long,
+            val weekEnd: Long,
+            val expectedPay: Long,
+            val items: MutableList<ReimbursementEntity> = mutableListOf()
+        )
+
+        val buckets = linkedMapOf<Long, Bucket>()
+        for (reimb in reimbursements) {
+            val refMillis = referenceDateOverrides[reimb.id]
+                ?: eventsById[reimb.vehicleEventId]?.eventDateMillis
+                ?: reimb.createdAtMillis
+            val (weekStart, weekEnd, expectedPay) = resolveWeeklyCycleWindow(refMillis)
+            val bucket = buckets.getOrPut(weekStart) { Bucket(weekStart, weekEnd, expectedPay) }
+            bucket.items.add(reimb)
+        }
+
+        return buckets.values
+            .sortedBy { it.weekStart }
+            .map { b ->
+                var kmDue = 0L
+                var kmReq = 0L
+                var kmRec = 0L
+                var tollDue = 0L
+                var tollReq = 0L
+                var tollRec = 0L
+
+                for (r in b.items) {
+                    val isKm = (r.distanceKm > 0.0 || r.ratePerKmCents > 0L) && !r.id.startsWith("reimb_toll_adx_")
+                    if (isKm) {
+                        kmDue += r.amountDueCents
+                        kmReq += r.amountRequestedCents
+                        kmRec += r.amountReceivedCents
+                    } else {
+                        tollDue += r.amountDueCents
+                        tollReq += r.amountRequestedCents
+                        tollRec += r.amountReceivedCents
+                    }
+                }
+                val kmPending = (kmDue - kmRec).coerceAtLeast(0L)
+                val tollPending = (tollDue - tollRec).coerceAtLeast(0L)
+                val totalDue = kmDue + tollDue
+                val totalReq = kmReq + tollReq
+                val totalRec = kmRec + tollRec
+                val totalPending = (totalDue - totalRec).coerceAtLeast(0L)
+
+                val weekStatus = resolveReimbursementStatus(
+                    amountDueCents = totalDue,
+                    amountRequestedCents = totalReq,
+                    amountReceivedCents = totalRec
+                )
+                val label = "${CurrencyFormatter.formatDayMonth(b.weekStart)} – ${CurrencyFormatter.formatShortDate(b.weekEnd)}"
+
+                WeeklyReimbursementCycle(
+                    weekStartMillis = b.weekStart,
+                    weekEndMillis = b.weekEnd,
+                    expectedPaymentDateMillis = b.expectedPay,
+                    weekLabel = label,
+                    kmDueCents = kmDue,
+                    kmRequestedCents = kmReq,
+                    kmReceivedCents = kmRec,
+                    kmPendingCents = kmPending,
+                    tollDueCents = tollDue,
+                    tollRequestedCents = tollReq,
+                    tollReceivedCents = tollRec,
+                    tollPendingCents = tollPending,
+                    totalDueCents = totalDue,
+                    totalRequestedCents = totalReq,
+                    totalReceivedCents = totalRec,
+                    totalPendingCents = totalPending,
+                    status = weekStatus,
+                    isForecastOnly = totalRec == 0L && totalPending > 0L,
+                    itemCount = b.items.size,
+                    reimbursementIds = b.items.map { it.id }
+                )
+            }
     }
 
     /**

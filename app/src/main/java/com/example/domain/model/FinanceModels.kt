@@ -173,6 +173,29 @@ data class CashFlowPoint(
     val isProjected: Boolean
 )
 
+data class WeeklyReimbursementCycle(
+    val weekStartMillis: Long,
+    val weekEndMillis: Long,
+    val expectedPaymentDateMillis: Long,
+    val weekLabel: String,
+    val kmDueCents: Long = 0L,
+    val kmRequestedCents: Long = 0L,
+    val kmReceivedCents: Long = 0L,
+    val kmPendingCents: Long = 0L,
+    val tollDueCents: Long = 0L,
+    val tollRequestedCents: Long = 0L,
+    val tollReceivedCents: Long = 0L,
+    val tollPendingCents: Long = 0L,
+    val totalDueCents: Long = 0L,
+    val totalRequestedCents: Long = 0L,
+    val totalReceivedCents: Long = 0L,
+    val totalPendingCents: Long = 0L,
+    val status: ReimbursementStatus = ReimbursementStatus.PENDING_DUE,
+    val isForecastOnly: Boolean = true,
+    val itemCount: Int = 0,
+    val reimbursementIds: List<String> = emptyList()
+)
+
 data class DashboardSummary(
     val totalAvailableBalanceCents: Long = 0L,
     val periodIncomeEffectiveCents: Long = 0L,
@@ -196,7 +219,12 @@ data class DashboardSummary(
     val plannedExpensesByCategory: List<CategoryBreakdownItem> = emptyList(),
     val monthlyEvolution: List<MonthlyEvolutionPoint> = emptyList(),
     val cashFlowTimeline: List<CashFlowPoint> = emptyList(),
-    val hasDemoData: Boolean = false
+    val hasDemoData: Boolean = false,
+    val operationalReceivableCents: Long = 0L,
+    val reimbursementPendingUnrequestedCents: Long = 0L,
+    val workVehicleCostsCents: Long = 0L,
+    val personalVehicleCostsCents: Long = 0L,
+    val weeklyReimbursementCycles: List<WeeklyReimbursementCycle> = emptyList()
 )
 
 enum class HealthLevel(val labelPt: String) {

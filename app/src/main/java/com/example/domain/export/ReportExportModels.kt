@@ -2,12 +2,15 @@ package com.example.domain.export
 
 import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
+import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VehicleEventEntity
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.PeriodFilterType
 import com.example.domain.model.RecurrenceFrequency
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import java.io.File
@@ -121,6 +124,11 @@ enum class CsvExportDataset(
         titlePt = "Indicadores Históricos",
         subtitlePt = "Poupança, comprometimento da renda e peso recorrente mês a mês",
         fileSlug = "indicadores_historicos"
+    ),
+    REIMBURSEMENTS_VEHICLES(
+        titlePt = "Veículos, WORK/PERSONAL & Reembolsos",
+        subtitlePt = "Custos veiculares, direitos a receber KM/Pedágio e ciclos semanais conciliados",
+        fileSlug = "veiculos_reembolsos"
     )
 }
 
@@ -129,7 +137,9 @@ data class ReportExportContext(
     val accounts: List<AccountEntity>,
     val categories: List<CategoryEntity>,
     val transactions: List<TransactionEntity>,
-    val generatedAtMillis: Long = System.currentTimeMillis()
+    val generatedAtMillis: Long = System.currentTimeMillis(),
+    val vehicleEvents: List<VehicleEventEntity> = emptyList(),
+    val reimbursements: List<ReimbursementEntity> = emptyList()
 ) {
     val accountMap: Map<String, AccountEntity> = accounts.associateBy { it.id }
     val categoryMap: Map<String, CategoryEntity> = categories.associateBy { it.id }
@@ -237,6 +247,13 @@ object ExportFormatting {
         TransactionStatus.PARTIALLY_SETTLED -> "Parcialmente liquidado"
         TransactionStatus.SETTLED -> "Liquidado"
         TransactionStatus.CANCELLED -> "Cancelado"
+    }
+
+    fun reimbursementStatusLabelPt(status: ReimbursementStatus): String = when (status) {
+        ReimbursementStatus.PENDING_DUE -> "Pendente (A receber)"
+        ReimbursementStatus.REQUESTED -> "Solicitado (A receber)"
+        ReimbursementStatus.PARTIALLY_RECEIVED -> "Parcialmente recebido"
+        ReimbursementStatus.RECEIVED -> "Recebido"
     }
 
     fun typeLabelPt(type: TransactionType): String = when (type) {

@@ -70,6 +70,28 @@ class AdxReceiverEngine(
         private const val CAT_INC_SERVICES = "cat_inc_services"
         private const val CAT_INC_REIMB = "cat_inc_reimb"
 
+        private const val RATE_SOURCE_EXPLICIT = "EXPLICIT"
+        private const val RATE_SOURCE_KM_CONFIG = "KM_RATE_CONFIG"
+        private const val RATE_SOURCE_VEHICLE_DEFAULT = "VEHICLE_DEFAULT"
+        private const val RATE_SOURCE_FALLBACK = "FALLBACK"
+
+        private val MIRROR_RELATIONS = setOf(
+            "MIRRORS", "MIRRORS_EXPENSE", "MIRROR_OF", "FINANCIAL_MIRROR",
+            "REPRESENTS_EVENT", "LINKED_EXPENSE", "REIMBURSES_TRIP", "MIRRORS_REIMBURSEMENT",
+            "MIRRORS_MAINTENANCE", "MIRRORS_FUEL", "MIRRORS_TOLL", "MIRRORS_TRIP"
+        )
+        private val MIRROR_TARGET_TYPES = setOf(
+            "fuel_entries", "maintenance_entries", "toll_entries", "trip_entries"
+        )
+        private val PAYMENT_REVENUE_RELATIONS = setOf(
+            "SETTLES_REVENUE", "PAYS_REVENUE", "PAYMENT_FOR_REVENUE", "ALLOCATED_TO_REVENUE",
+            "CONSOLIDATES_REVENUE", "COVERS_REVENUE", "COVERS_REIMBURSEMENT",
+            "PAID_BY", "HAS_PAYMENT", "SETTLED_BY", "REVENUE_PAYMENT"
+        )
+        private val KM_RATE_RELATIONS = setOf(
+            "USES_KM_RATE_CONFIG", "APPLIES_KM_RATE_CONFIG", "KM_RATE_CONFIG"
+        )
+
         /**
          * Dependency processing order so parent entities (vehicles, batches, revenues, trips,
          * fuel/maintenance/tolls) are validated and mapped before dependent children
@@ -212,18 +234,14 @@ class AdxReceiverEngine(
         }
 
         // Identify mirrored financial_entries linked to fuel / maintenance / toll / trip KM reimbursement so we NEVER double-count
-        val mirrorLinkByFinancialUuid = mutableMapOf<String, String>()
-        val mirrorTargetTypes = setOf("fuel_entries", "maintenance_entries", "toll_entries", "trip_entries")
+        val mirrorTargetsByFinancialUuid = mutableMapOf<String, MutableSet<String>>()
         pkg.links.forEach { link ->
-            val isMirrorRel = link.relationType in setOf(
-                "MIRRORS", "MIRRORS_EXPENSE", "MIRROR_OF", "FINANCIAL_MIRROR",
-                "REPRESENTS_EVENT", "LINKED_EXPENSE", "REIMBURSES_TRIP", "MIRRORS_REIMBURSEMENT"
-            )
-            if (isMirrorRel) {
-                if (link.sourceEntityType == "financial_entries" && link.targetEntityType in mirrorTargetTypes) {
-                    mirrorLinkByFinancialUuid[link.sourceSyncUuid] = link.targetSyncUuid
-                } else if (link.targetEntityType == "financial_entries" && link.sourceEntityType in mirrorTargetTypes) {
-                    mirrorLinkByFinancialUuid[link.targetSyncUuid] = link.sourceSyncUuid
+            val rel = link.relationType.trim().uppercase()
+            if (rel in MIRROR_RELATIONS) {
+                if (link.sourceEntityType == "financial_entries" && link.targetEntityType in MIRROR_TARGET_TYPES) {
+                    mirrorTargetsByFinancialUuid.getOrPut(link.sourceSyncUuid) { linkedSetOf() }.add(link.targetSyncUuid)
+                } else if (link.targetEntityType == "financial_entries" && link.sourceEntityType in MIRROR_TARGET_TYPES) {
+                    mirrorTargetsByFinancialUuid.getOrPut(link.targetSyncUuid) { linkedSetOf() }.add(link.sourceSyncUuid)
                 }
             }
         }
@@ -232,25 +250,37 @@ class AdxReceiverEngine(
             val reimbObj = extractNestedKmReimbursementObject(tripRec.payload)
             val linkedFinUuid = extractLinkedFinancialEntryUuid(tripRec.payload, reimbObj)
             if (linkedFinUuid != null) {
-                mirrorLinkByFinancialUuid[linkedFinUuid] = tripRec.syncUuid
+                mirrorTargetsByFinancialUuid.getOrPut(linkedFinUuid) { linkedSetOf() }.add(tripRec.syncUuid)
             }
         }
 
         // Track batches that have individual toll_entries to block aggregate tollCost double counting
         val batchesWithIndividualTolls = pkg.entities
             .filter { it.entityType == "toll_entries" }
-            .mapNotNull { it.payload.stringOrNull("tollBatchUuid") ?: it.payload.stringOrNull("batchUuid") }
+            .mapNotNull {
+                it.payload.stringOrNull("tollBatchUuid")
+                    ?: it.payload.stringOrNull("toll_batch_uuid")
+                    ?: it.payload.stringOrNull("batchUuid")
+                    ?: it.payload.stringOrNull("batch_uuid")
+            }
+            .filter { it.isNotBlank() }
             .toSet()
 
-        // Index link graph for KM reimbursements, toll reimbursements, toll-trip associations, and historical KM rate configs
+        // Index link graph for KM reimbursements, toll reimbursements, trip cost associations, audit logs, and payments
         val revenueKmTripMap = mutableMapOf<String, String>()
         val revenueDerivedTripMap = mutableMapOf<String, String>()
         val tripAssociatedTollsMap = mutableMapOf<String, MutableList<String>>()
+        val costLinkedTripsMap = mutableMapOf<String, MutableList<String>>()
         val revenueDirectTollMap = mutableMapOf<String, MutableList<String>>()
         val tripKmRateConfigMap = mutableMapOf<String, String>()
+        val revenueKmRateConfigMap = mutableMapOf<String, String>()
+        val auditToTollMap = mutableMapOf<String, String>()
+        val auditToBatchMap = mutableMapOf<String, String>()
+        val auditToTripMap = mutableMapOf<String, String>()
+        val paymentToRevenuesMap = mutableMapOf<String, MutableList<String>>()
 
         pkg.links.forEach { link ->
-            val rel = link.relationType.uppercase()
+            val rel = link.relationType.trim().uppercase()
             if (rel in setOf("KM_REIMBURSEMENT_REVENUE", "REIMBURSES_TRIP")) {
                 if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "revenue_entries") {
                     revenueKmTripMap[link.targetSyncUuid] = link.sourceSyncUuid
@@ -265,19 +295,33 @@ class AdxReceiverEngine(
                 }
             }
 
-            if (rel in setOf("USES_KM_RATE_CONFIG", "APPLIES_KM_RATE_CONFIG", "KM_RATE_CONFIG")) {
+            if (rel in KM_RATE_RELATIONS) {
                 if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "km_rate_configs") {
                     tripKmRateConfigMap[link.sourceSyncUuid] = link.targetSyncUuid
                 } else if (link.sourceEntityType == "km_rate_configs" && link.targetEntityType == "trip_entries") {
                     tripKmRateConfigMap[link.targetSyncUuid] = link.sourceSyncUuid
+                } else if (link.sourceEntityType == "revenue_entries" && link.targetEntityType == "km_rate_configs") {
+                    revenueKmRateConfigMap[link.sourceSyncUuid] = link.targetSyncUuid
+                } else if (link.sourceEntityType == "km_rate_configs" && link.targetEntityType == "revenue_entries") {
+                    revenueKmRateConfigMap[link.targetSyncUuid] = link.sourceSyncUuid
                 }
             }
 
             if (rel in setOf("ASSOCIATED_WITH_TRIP", "TOLL_FOR_TRIP", "TRIP_TOLL")) {
                 if (link.sourceEntityType == "toll_entries" && link.targetEntityType == "trip_entries") {
                     tripAssociatedTollsMap.getOrPut(link.targetSyncUuid) { mutableListOf() }.add(link.sourceSyncUuid)
+                    costLinkedTripsMap.getOrPut(link.sourceSyncUuid) { mutableListOf() }.add(link.targetSyncUuid)
                 } else if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "toll_entries") {
                     tripAssociatedTollsMap.getOrPut(link.sourceSyncUuid) { mutableListOf() }.add(link.targetSyncUuid)
+                    costLinkedTripsMap.getOrPut(link.targetSyncUuid) { mutableListOf() }.add(link.sourceSyncUuid)
+                }
+            }
+
+            if (rel in setOf("ASSOCIATED_WITH_TRIP", "FUEL_FOR_TRIP", "TRIP_FUEL", "MAINTENANCE_FOR_TRIP", "TRIP_MAINTENANCE", "DERIVED_FROM_TRIP")) {
+                if (link.sourceEntityType in setOf("fuel_entries", "maintenance_entries", "toll_entries") && link.targetEntityType == "trip_entries") {
+                    costLinkedTripsMap.getOrPut(link.sourceSyncUuid) { mutableListOf() }.add(link.targetSyncUuid)
+                } else if (link.sourceEntityType == "trip_entries" && link.targetEntityType in setOf("fuel_entries", "maintenance_entries", "toll_entries")) {
+                    costLinkedTripsMap.getOrPut(link.targetSyncUuid) { mutableListOf() }.add(link.sourceSyncUuid)
                 }
             }
 
@@ -286,6 +330,62 @@ class AdxReceiverEngine(
                     revenueDirectTollMap.getOrPut(link.targetSyncUuid) { mutableListOf() }.add(link.sourceSyncUuid)
                 } else if (link.sourceEntityType == "revenue_entries" && link.targetEntityType == "toll_entries") {
                     revenueDirectTollMap.getOrPut(link.sourceSyncUuid) { mutableListOf() }.add(link.targetSyncUuid)
+                }
+            }
+
+            if (rel == "AUDITS_TOLL_ENTRY") {
+                if (link.sourceEntityType == "toll_reimbursement_history" && link.targetEntityType == "toll_entries") {
+                    auditToTollMap[link.sourceSyncUuid] = link.targetSyncUuid
+                } else if (link.sourceEntityType == "toll_entries" && link.targetEntityType == "toll_reimbursement_history") {
+                    auditToTollMap[link.targetSyncUuid] = link.sourceSyncUuid
+                }
+            }
+            if (rel == "BELONGS_TO_BATCH") {
+                if (link.sourceEntityType == "toll_reimbursement_history" && link.targetEntityType == "toll_import_batches") {
+                    auditToBatchMap[link.sourceSyncUuid] = link.targetSyncUuid
+                } else if (link.sourceEntityType == "toll_import_batches" && link.targetEntityType == "toll_reimbursement_history") {
+                    auditToBatchMap[link.targetSyncUuid] = link.sourceSyncUuid
+                }
+            }
+            if (rel in setOf("DERIVED_FROM_TRIP", "ASSOCIATED_WITH_TRIP")) {
+                if (link.sourceEntityType == "toll_reimbursement_history" && link.targetEntityType == "trip_entries") {
+                    auditToTripMap[link.sourceSyncUuid] = link.targetSyncUuid
+                } else if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "toll_reimbursement_history") {
+                    auditToTripMap[link.targetSyncUuid] = link.sourceSyncUuid
+                }
+            }
+
+            if (rel in PAYMENT_REVENUE_RELATIONS) {
+                if (link.sourceEntityType == "revenue_payments" && link.targetEntityType == "revenue_entries") {
+                    paymentToRevenuesMap.getOrPut(link.sourceSyncUuid) { mutableListOf() }.add(link.targetSyncUuid)
+                } else if (link.sourceEntityType == "revenue_entries" && link.targetEntityType == "revenue_payments") {
+                    paymentToRevenuesMap.getOrPut(link.targetSyncUuid) { mutableListOf() }.add(link.sourceSyncUuid)
+                }
+            }
+        }
+
+        // Index tolls already covered by incoming or existing revenue_entries reimbursements so toll_reimbursement_history never duplicates them
+        val tollCoveredByRevenueMap = mutableMapOf<String, String>()
+        existingMappings.values
+            .filter { it.entityType == "revenue_entries" && !it.isDeleted }
+            .forEach { m ->
+                extractStringArrayFromMeta(m.metadataJson, "_vexfin_covered_tolls").forEach { tollUuid ->
+                    tollCoveredByRevenueMap[tollUuid] = m.syncUuid
+                }
+            }
+        revenueDirectTollMap.forEach { (revUuid, tollUuids) ->
+            tollUuids.forEach { tollUuid -> tollCoveredByRevenueMap[tollUuid] = revUuid }
+        }
+        pkg.entities.filter { it.entityType == "revenue_entries" }.forEach { revRec ->
+            val isKm = revRec.syncUuid in revenueKmTripMap || isKmReimbursementPayload(revRec.payload)
+            if (!isKm) {
+                val tripUuid = revenueDerivedTripMap[revRec.syncUuid]
+                    ?: revRec.payload.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                    ?: revRec.payload.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+                if (tripUuid != null && (tripUuid in tripAssociatedTollsMap || isTollReimbursementPayload(revRec.payload))) {
+                    tripAssociatedTollsMap[tripUuid].orEmpty().forEach { tollUuid ->
+                        tollCoveredByRevenueMap[tollUuid] = revRec.syncUuid
+                    }
                 }
             }
         }
@@ -330,14 +430,21 @@ class AdxReceiverEngine(
                 existingTransactions = existingTransactions,
                 existingVehicleEvents = existingVehicleEvents,
                 existingReimbursements = existingReimbursements,
-                mirrorLinkByFinancialUuid = mirrorLinkByFinancialUuid,
+                mirrorTargetsByFinancialUuid = mirrorTargetsByFinancialUuid,
                 batchesWithIndividualTolls = batchesWithIndividualTolls,
                 conflictsToPersist = conflictsToPersist,
                 revenueKmTripMap = revenueKmTripMap,
                 revenueDerivedTripMap = revenueDerivedTripMap,
                 tripAssociatedTollsMap = tripAssociatedTollsMap,
+                costLinkedTripsMap = costLinkedTripsMap,
                 revenueDirectTollMap = revenueDirectTollMap,
-                tripKmRateConfigMap = tripKmRateConfigMap
+                tripKmRateConfigMap = tripKmRateConfigMap,
+                revenueKmRateConfigMap = revenueKmRateConfigMap,
+                auditToTollMap = auditToTollMap,
+                auditToBatchMap = auditToBatchMap,
+                auditToTripMap = auditToTripMap,
+                paymentToRevenuesMap = paymentToRevenuesMap,
+                tollCoveredByRevenueMap = tollCoveredByRevenueMap
             )
             confirmations.add(confirmation)
         }
@@ -471,14 +578,21 @@ class AdxReceiverEngine(
         existingTransactions: MutableMap<String, TransactionEntity>,
         existingVehicleEvents: MutableMap<String, VehicleEventEntity>,
         existingReimbursements: MutableMap<String, ReimbursementEntity>,
-        mirrorLinkByFinancialUuid: Map<String, String>,
+        mirrorTargetsByFinancialUuid: Map<String, Set<String>>,
         batchesWithIndividualTolls: Set<String>,
         conflictsToPersist: MutableList<AdxConflictEntity>,
         revenueKmTripMap: Map<String, String>,
         revenueDerivedTripMap: Map<String, String>,
         tripAssociatedTollsMap: Map<String, List<String>>,
+        costLinkedTripsMap: Map<String, List<String>>,
         revenueDirectTollMap: Map<String, List<String>>,
-        tripKmRateConfigMap: Map<String, String>
+        tripKmRateConfigMap: Map<String, String>,
+        revenueKmRateConfigMap: Map<String, String>,
+        auditToTollMap: Map<String, String>,
+        auditToBatchMap: Map<String, String>,
+        auditToTripMap: Map<String, String>,
+        paymentToRevenuesMap: Map<String, List<String>>,
+        tollCoveredByRevenueMap: MutableMap<String, String>
     ): AdxReceiptItemConfirmationV1 {
         val payload = record.payload
 
@@ -525,10 +639,27 @@ class AdxReceiverEngine(
             )
         }
 
-        // 3. Closed/reconciled period protection for dated financial events (including trip reimbursement receipt dates & existing linked transactions)
+        // 3. Closed/reconciled period protection for dated financial events, payments, audits, and existing linked transactions
         val eventDateMillis = extractEventDateMillis(payload, now)
         if (record.entityType !in setOf("vehicles", "km_rate_configs", "maintenance_plans", "toll_import_batches")) {
             val datesToProtect = linkedSetOf(eventDateMillis)
+            extractReceivedAtMillis(payload, null)?.let { datesToProtect.add(it) }
+            (payload.longOrNull("changedAt") ?: payload.longOrNull("changed_at"))?.let { datesToProtect.add(it) }
+            extractDueDateMillisOrNull(payload)?.let { dueMs ->
+                val inferredStatus = parseStatus(payload, TransactionStatus.PLANNED)
+                if (inferredStatus != TransactionStatus.SETTLED) {
+                    datesToProtect.add(dueMs)
+                }
+            }
+            if (prior != null) {
+                val priorTx = existingTransactions[prior.localEntityId]
+                    ?: prior.secondaryLocalId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
+                    ?: if (prior.localTable == "reimbursements") {
+                        val r = existingReimbursements[prior.localEntityId] ?: reimbursementDao.getById(prior.localEntityId)
+                        r?.linkedCashFlowTransactionId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
+                    } else null
+                priorTx?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+            }
             if (record.entityType == "trip_entries") {
                 val reimbObj = extractNestedKmReimbursementObject(payload)
                 extractReceivedAtMillis(payload, reimbObj)?.let { datesToProtect.add(it) }
@@ -537,6 +668,25 @@ class AdxReceiverEngine(
                 val existingTxId = priorReimb?.linkedCashFlowTransactionId ?: "tx_km_reimb_${record.syncUuid}"
                 val existingLinkedTx = existingTransactions[existingTxId] ?: transactionDao.getById(existingTxId)
                 existingLinkedTx?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+            }
+            if (record.entityType == "revenue_payments") {
+                val targetRevUuids = collectPaymentTargetRevenueUuids(payload, paymentToRevenuesMap[record.syncUuid])
+                for (revUuid in targetRevUuids) {
+                    val parentMap = existingMappings[revUuid]
+                    if (parentMap != null) {
+                        if (parentMap.localTable == "reimbursements") {
+                            val r = existingReimbursements[parentMap.localEntityId] ?: reimbursementDao.getById(parentMap.localEntityId)
+                            r?.vehicleEventId?.let { evId -> existingVehicleEvents[evId]?.eventDateMillis?.let { datesToProtect.add(it) } }
+                            r?.linkedCashFlowTransactionId?.let { txId ->
+                                val t = existingTransactions[txId] ?: transactionDao.getById(txId)
+                                t?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                            }
+                        } else if (parentMap.localTable == "transactions") {
+                            val t = existingTransactions[parentMap.localEntityId] ?: transactionDao.getById(parentMap.localEntityId)
+                            t?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                        }
+                    }
+                }
             }
             for (targetDate in datesToProtect) {
                 val guard = FinancialRulesEngine.checkPeriodProtection(
@@ -586,14 +736,22 @@ class AdxReceiverEngine(
                 existingTransactions = existingTransactions,
                 existingVehicleEvents = existingVehicleEvents,
                 existingReimbursements = existingReimbursements,
-                mirrorLinkByFinancialUuid = mirrorLinkByFinancialUuid,
+                mirrorTargetsByFinancialUuid = mirrorTargetsByFinancialUuid,
                 batchesWithIndividualTolls = batchesWithIndividualTolls,
+                conflictsToPersist = conflictsToPersist,
                 incomingByUuid = incomingByUuid,
                 revenueKmTripMap = revenueKmTripMap,
                 revenueDerivedTripMap = revenueDerivedTripMap,
                 tripAssociatedTollsMap = tripAssociatedTollsMap,
+                costLinkedTripsMap = costLinkedTripsMap,
                 revenueDirectTollMap = revenueDirectTollMap,
-                tripKmRateConfigMap = tripKmRateConfigMap
+                tripKmRateConfigMap = tripKmRateConfigMap,
+                revenueKmRateConfigMap = revenueKmRateConfigMap,
+                auditToTollMap = auditToTollMap,
+                auditToBatchMap = auditToBatchMap,
+                auditToTripMap = auditToTripMap,
+                paymentToRevenuesMap = paymentToRevenuesMap,
+                tollCoveredByRevenueMap = tollCoveredByRevenueMap
             )
             result.copy(isUpdate = isUpdate && result.outcome == AdxReceiptItemOutcomeV1.ACCEPTED)
         } catch (e: Exception) {
@@ -622,14 +780,22 @@ class AdxReceiverEngine(
         existingTransactions: MutableMap<String, TransactionEntity>,
         existingVehicleEvents: MutableMap<String, VehicleEventEntity>,
         existingReimbursements: MutableMap<String, ReimbursementEntity>,
-        mirrorLinkByFinancialUuid: Map<String, String>,
+        mirrorTargetsByFinancialUuid: Map<String, Set<String>>,
         batchesWithIndividualTolls: Set<String>,
+        conflictsToPersist: MutableList<AdxConflictEntity>,
         incomingByUuid: Map<String, AdxEntityRecordV1>,
         revenueKmTripMap: Map<String, String>,
         revenueDerivedTripMap: Map<String, String>,
         tripAssociatedTollsMap: Map<String, List<String>>,
+        costLinkedTripsMap: Map<String, List<String>>,
         revenueDirectTollMap: Map<String, List<String>>,
-        tripKmRateConfigMap: Map<String, String>
+        tripKmRateConfigMap: Map<String, String>,
+        revenueKmRateConfigMap: Map<String, String>,
+        auditToTollMap: Map<String, String>,
+        auditToBatchMap: Map<String, String>,
+        auditToTripMap: Map<String, String>,
+        paymentToRevenuesMap: Map<String, List<String>>,
+        tollCoveredByRevenueMap: MutableMap<String, String>
     ): AdxReceiptItemConfirmationV1 {
         val p = record.payload
         val canonicalMeta = AdxCanonicalJson.canonicalize(p)
@@ -728,32 +894,49 @@ class AdxReceiverEngine(
             "fuel_entries" -> {
                 val amountCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("amountCents", "totalAmountCents", "total_amount_cents"),
-                    decimalKeys = listOf("amountBrl", "totalAmount", "total_amount")
+                    centsKeys = listOf("amountCents", "amount_cents", "totalAmountCents", "total_amount_cents", "totalPriceCents", "total_price_cents", "costCents", "cost_cents"),
+                    decimalKeys = listOf("amountBrl", "amount_brl", "totalAmount", "total_amount", "totalPrice", "total_price", "costBrl", "cost_brl", "cost", "price", "amount")
                 ) ?: return rejectedItem(record, "Abastecimento sem valor monetário válido.")
                 if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em fuel_entries.")
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
                 val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val liters = p.decimalOrNull("liters")?.toDouble() ?: 0.0
-                val station = p.stringOrNull("fuelStation") ?: p.stringOrNull("stationName") ?: p.stringOrNull("description") ?: "Abastecimento AUTOVEX"
+                val liters = (p.decimalOrNull("liters") ?: p.decimalOrNull("liters_count"))?.toDouble() ?: 0.0
+                val station = p.stringOrNull("fuelStation")
+                    ?: p.stringOrNull("gasStation")
+                    ?: p.stringOrNull("gas_station")
+                    ?: p.stringOrNull("stationName")
+                    ?: p.stringOrNull("description")
+                    ?: p.stringOrNull("title")
+                    ?: "Abastecimento AUTOVEX"
+
+                val (resolvedTripMode, tripModeDiag) = resolveCostTripMode(
+                    record = record,
+                    costLinkedTripsMap = costLinkedTripsMap,
+                    auditToTollMap = auditToTollMap,
+                    incomingByUuid = incomingByUuid,
+                    existingMappings = existingMappings,
+                    existingVehicleEvents = existingVehicleEvents
+                )
 
                 val eventId = prior?.localEntityId ?: "ev_adx_${record.syncUuid}"
                 val txId = prior?.secondaryLocalId ?: "tx_adx_${record.syncUuid}"
-                val shouldCreateExpense = (p.boolOrNull("isFinancialExpense") ?: true) && amountCents > 0L
+                val shouldCreateExpense = (p.boolOrNull("isFinancialExpense") ?: p.boolOrNull("is_financial_expense") ?: true) && amountCents > 0L
+                val status = parseStatus(p, defaultStatus = TransactionStatus.SETTLED)
+                val dueDateMillis = extractDueDateMillisOrNull(p) ?: eventDateMillis
 
                 val tx = if (shouldCreateExpense) {
                     TransactionEntity(
                         id = txId,
                         title = station,
-                        notes = "Abastecimento ADX (${"%.2f".format(liters)} L) • UUID ${record.syncUuid}",
+                        notes = "Abastecimento ADX (${resolvedTripMode.name} • ${"%.2f".format(liters)} L) • UUID ${record.syncUuid}",
                         type = TransactionType.EXPENSE,
-                        status = parseStatus(p, defaultStatus = TransactionStatus.SETTLED),
+                        status = status,
                         plannedAmountCents = amountCents,
-                        effectiveAmountCents = if (parseStatus(p, TransactionStatus.SETTLED) == TransactionStatus.SETTLED) amountCents else 0L,
+                        effectiveAmountCents = if (status == TransactionStatus.SETTLED) amountCents else 0L,
                         competencyDateMillis = eventDateMillis,
-                        dueDateMillis = p.longOrNull("dueDateMillis") ?: eventDateMillis,
-                        settlementDateMillis = if (parseStatus(p, TransactionStatus.SETTLED) == TransactionStatus.SETTLED) eventDateMillis else null,
+                        dueDateMillis = dueDateMillis,
+                        settlementDateMillis = if (status == TransactionStatus.SETTLED) eventDateMillis else null,
                         categoryId = CAT_EXP_FUEL,
                         accountId = targetAccountId,
                         vehicleId = vehicleId,
@@ -770,7 +953,7 @@ class AdxReceiverEngine(
                     id = eventId,
                     vehicleId = vehicleId,
                     costType = VehicleCostType.FUEL,
-                    tripMode = TripMode.PERSONAL,
+                    tripMode = resolvedTripMode,
                     description = station,
                     liters = liters,
                     totalAmountCents = amountCents,
@@ -779,7 +962,12 @@ class AdxReceiverEngine(
                     externalSource = ExternalSourceSystem.AUTOVEX_ADX,
                     externalRecordId = record.syncUuid
                 )
-                val mapping = buildMapping("vehicle_events", event.id, tx?.id)
+                val mapping = buildMapping("vehicle_events", event.id, tx?.id).copy(
+                    metadataJson = mergeMetadataFields(
+                        canonicalMeta,
+                        mapOf("_vexfin_classification_diagnostic" to AdxJsonValue.Str(tripModeDiag))
+                    )
+                )
                 commitAtomic(dryRun) {
                     tx?.let { transactionDao.upsert(it) }
                     vehicleDao.upsertEvent(event)
@@ -789,35 +977,51 @@ class AdxReceiverEngine(
                 tx?.let { existingTransactions[it.id] = it }
                 existingVehicleEvents[event.id] = event
                 existingMappings[record.syncUuid] = mapping
-                return acceptedItem(record, event.id, "Abastecimento importado com vínculo financeiro único.")
+                return acceptedItem(record, event.id, "Abastecimento (${resolvedTripMode.name}) importado com vínculo financeiro único.")
             }
 
             "maintenance_entries" -> {
                 val amountCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("amountCents", "totalAmountCents", "costCents"),
-                    decimalKeys = listOf("amountBrl", "totalAmount", "costBrl")
+                    centsKeys = listOf("amountCents", "totalAmountCents", "costCents", "amount_cents", "total_amount_cents", "cost_cents"),
+                    decimalKeys = listOf("amountBrl", "amount_brl", "totalAmount", "costBrl", "total_amount", "cost_brl", "cost", "totalCost", "total_cost", "amount")
                 ) ?: return rejectedItem(record, "Manutenção sem valor monetário válido.")
                 if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em maintenance_entries.")
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
                 val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val desc = p.stringOrNull("description") ?: p.stringOrNull("serviceSummary") ?: "Manutenção AUTOVEX"
+                val desc = p.stringOrNull("description")
+                    ?: p.stringOrNull("serviceSummary")
+                    ?: p.stringOrNull("title")
+                    ?: p.stringOrNull("serviceType")
+                    ?: "Manutenção AUTOVEX"
+
+                // MANDATORY RULE: Maintenance may carry WORK/PERSONAL classification for cost analytics,
+                // but NEVER generates reimbursements, receivables, revenue, or payout forecasts.
+                val (resolvedTripMode, tripModeDiag) = resolveCostTripMode(
+                    record = record,
+                    costLinkedTripsMap = costLinkedTripsMap,
+                    auditToTollMap = auditToTollMap,
+                    incomingByUuid = incomingByUuid,
+                    existingMappings = existingMappings,
+                    existingVehicleEvents = existingVehicleEvents
+                )
 
                 val eventId = prior?.localEntityId ?: "ev_adx_${record.syncUuid}"
                 val txId = prior?.secondaryLocalId ?: "tx_adx_${record.syncUuid}"
                 val status = parseStatus(p, TransactionStatus.SETTLED)
+                val dueDateMillis = extractDueDateMillisOrNull(p) ?: eventDateMillis
                 val tx = if (amountCents > 0L) {
                     TransactionEntity(
                         id = txId,
                         title = desc,
-                        notes = "Manutenção ADX • UUID ${record.syncUuid}",
+                        notes = "Manutenção ADX (${resolvedTripMode.name}) • UUID ${record.syncUuid}",
                         type = TransactionType.EXPENSE,
                         status = status,
                         plannedAmountCents = amountCents,
                         effectiveAmountCents = if (status == TransactionStatus.SETTLED) amountCents else 0L,
                         competencyDateMillis = eventDateMillis,
-                        dueDateMillis = p.longOrNull("dueDateMillis") ?: eventDateMillis,
+                        dueDateMillis = dueDateMillis,
                         settlementDateMillis = if (status == TransactionStatus.SETTLED) eventDateMillis else null,
                         categoryId = CAT_EXP_MAINT,
                         accountId = targetAccountId,
@@ -835,7 +1039,7 @@ class AdxReceiverEngine(
                     id = eventId,
                     vehicleId = vehicleId,
                     costType = VehicleCostType.MAINTENANCE,
-                    tripMode = TripMode.PERSONAL,
+                    tripMode = resolvedTripMode,
                     description = desc,
                     totalAmountCents = amountCents,
                     eventDateMillis = eventDateMillis,
@@ -843,7 +1047,12 @@ class AdxReceiverEngine(
                     externalSource = ExternalSourceSystem.AUTOVEX_ADX,
                     externalRecordId = record.syncUuid
                 )
-                val mapping = buildMapping("vehicle_events", event.id, tx?.id)
+                val mapping = buildMapping("vehicle_events", event.id, tx?.id).copy(
+                    metadataJson = mergeMetadataFields(
+                        canonicalMeta,
+                        mapOf("_vexfin_classification_diagnostic" to AdxJsonValue.Str(tripModeDiag))
+                    )
+                )
                 commitAtomic(dryRun) {
                     tx?.let { transactionDao.upsert(it) }
                     vehicleDao.upsertEvent(event)
@@ -853,7 +1062,7 @@ class AdxReceiverEngine(
                 tx?.let { existingTransactions[it.id] = it }
                 existingVehicleEvents[event.id] = event
                 existingMappings[record.syncUuid] = mapping
-                return acceptedItem(record, event.id, "Manutenção importada com vínculo financeiro único.")
+                return acceptedItem(record, event.id, "Manutenção (${resolvedTripMode.name}) importada apenas como custo operacional (sem reembolso).")
             }
 
             "toll_entries" -> {
@@ -863,24 +1072,42 @@ class AdxReceiverEngine(
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
                 val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val plaza = p.stringOrNull("plazaName") ?: p.stringOrNull("description") ?: "Pedágio AUTOVEX"
+                val plaza = p.stringOrNull("plazaName")
+                    ?: p.stringOrNull("concessionaire")
+                    ?: p.stringOrNull("highway")
+                    ?: p.stringOrNull("plaza")
+                    ?: p.stringOrNull("description")
+                    ?: "Pedágio AUTOVEX"
                 val tollSource = p.stringOrNull("tollSource") ?: p.stringOrNull("originalTollSource") ?: "AUTOVEX"
-                val batchUuid = p.stringOrNull("tollBatchUuid") ?: p.stringOrNull("batchUuid")
+                val batchUuid = p.stringOrNull("tollBatchUuid")
+                    ?: p.stringOrNull("toll_batch_uuid")
+                    ?: p.stringOrNull("batchUuid")
+                    ?: p.stringOrNull("batch_uuid")
+
+                val (resolvedTripMode, tripModeDiag) = resolveCostTripMode(
+                    record = record,
+                    costLinkedTripsMap = costLinkedTripsMap,
+                    auditToTollMap = auditToTollMap,
+                    incomingByUuid = incomingByUuid,
+                    existingMappings = existingMappings,
+                    existingVehicleEvents = existingVehicleEvents
+                )
 
                 val eventId = prior?.localEntityId ?: "ev_adx_${record.syncUuid}"
                 val txId = prior?.secondaryLocalId ?: "tx_adx_${record.syncUuid}"
                 val status = parseStatus(p, TransactionStatus.SETTLED)
+                val dueDateMillis = extractDueDateMillisOrNull(p) ?: eventDateMillis
                 val tx = if (amountCents > 0L) {
                     TransactionEntity(
                         id = txId,
                         title = plaza,
-                        notes = "Pedágio ADX ($tollSource)${batchUuid?.let { " • Lote $it" }.orEmpty()} • UUID ${record.syncUuid}",
+                        notes = "Pedágio ADX (${resolvedTripMode.name} • $tollSource)${batchUuid?.let { " • Lote $it" }.orEmpty()} • UUID ${record.syncUuid}",
                         type = TransactionType.EXPENSE,
                         status = status,
                         plannedAmountCents = amountCents,
                         effectiveAmountCents = if (status == TransactionStatus.SETTLED) amountCents else 0L,
                         competencyDateMillis = eventDateMillis,
-                        dueDateMillis = p.longOrNull("dueDateMillis") ?: eventDateMillis,
+                        dueDateMillis = dueDateMillis,
                         settlementDateMillis = if (status == TransactionStatus.SETTLED) eventDateMillis else null,
                         categoryId = CAT_EXP_TOLL,
                         accountId = targetAccountId,
@@ -898,7 +1125,7 @@ class AdxReceiverEngine(
                     id = eventId,
                     vehicleId = vehicleId,
                     costType = VehicleCostType.TOLL,
-                    tripMode = TripMode.PERSONAL,
+                    tripMode = resolvedTripMode,
                     description = plaza,
                     totalAmountCents = amountCents,
                     tollSource = tollSource,
@@ -907,7 +1134,12 @@ class AdxReceiverEngine(
                     externalSource = ExternalSourceSystem.AUTOVEX_ADX,
                     externalRecordId = record.syncUuid
                 )
-                val mapping = buildMapping("vehicle_events", event.id, tx?.id)
+                val mapping = buildMapping("vehicle_events", event.id, tx?.id).copy(
+                    metadataJson = mergeMetadataFields(
+                        canonicalMeta,
+                        mapOf("_vexfin_classification_diagnostic" to AdxJsonValue.Str(tripModeDiag))
+                    )
+                )
                 commitAtomic(dryRun) {
                     tx?.let { transactionDao.upsert(it) }
                     vehicleDao.upsertEvent(event)
@@ -917,21 +1149,77 @@ class AdxReceiverEngine(
                 tx?.let { existingTransactions[it.id] = it }
                 existingVehicleEvents[event.id] = event
                 existingMappings[record.syncUuid] = mapping
-                return acceptedItem(record, event.id, "Pedágio importado sem duplicidade.")
+                return acceptedItem(record, event.id, "Pedágio (${resolvedTripMode.name}) importado sem duplicidade.")
             }
 
             "financial_entries" -> {
                 // CRITICAL ANTI-DUPLICATION: Detect if this financial_entry mirrors an existing fuel/maintenance/toll/trip reimbursement entry
-                val mirrorTargetUuid = mirrorLinkByFinancialUuid[record.syncUuid]
-                    ?: p.stringOrNull("mirrorOfUuid")
-                    ?: p.stringOrNull("sourceEntityUuid")
-                    ?: p.stringOrNull("linkedFuelUuid")
-                    ?: p.stringOrNull("linkedMaintenanceUuid")
-                    ?: p.stringOrNull("linkedTollUuid")
-                    ?: p.stringOrNull("linkedTripUuid")
-                    ?: p.stringOrNull("tripEntryUuid")
+                val payloadMirrorCandidates = listOfNotNull(
+                    p.stringOrNull("mirrorOfUuid"),
+                    p.stringOrNull("mirror_of_uuid"),
+                    p.stringOrNull("sourceEntityUuid"),
+                    p.stringOrNull("source_entity_uuid"),
+                    p.stringOrNull("linkedEntityUuid"),
+                    p.stringOrNull("linked_entity_uuid"),
+                    p.stringOrNull("linkedRecordUuid"),
+                    p.stringOrNull("linked_record_uuid"),
+                    p.stringOrNull("mirrorsEntityUuid"),
+                    p.stringOrNull("mirrors_entity_uuid"),
+                    p.stringOrNull("linkedFuelUuid"),
+                    p.stringOrNull("linked_fuel_uuid"),
+                    p.stringOrNull("fuelEntryUuid"),
+                    p.stringOrNull("fuel_entry_uuid"),
+                    p.stringOrNull("mirrorsFuelUuid"),
+                    p.stringOrNull("mirrors_fuel_uuid"),
+                    p.stringOrNull("linkedMaintenanceUuid"),
+                    p.stringOrNull("linked_maintenance_uuid"),
+                    p.stringOrNull("maintenanceEntryUuid"),
+                    p.stringOrNull("maintenance_entry_uuid"),
+                    p.stringOrNull("mirrorsMaintenanceUuid"),
+                    p.stringOrNull("mirrors_maintenance_uuid"),
+                    p.stringOrNull("linkedTollUuid"),
+                    p.stringOrNull("linked_toll_uuid"),
+                    p.stringOrNull("tollEntryUuid"),
+                    p.stringOrNull("toll_entry_uuid"),
+                    p.stringOrNull("mirrorsTollUuid"),
+                    p.stringOrNull("mirrors_toll_uuid"),
+                    p.stringOrNull("linkedTripUuid"),
+                    p.stringOrNull("linked_trip_uuid"),
+                    p.stringOrNull("tripEntryUuid"),
+                    p.stringOrNull("trip_entry_uuid"),
+                    p.stringOrNull("mirrorsTripUuid"),
+                    p.stringOrNull("mirrors_trip_uuid")
+                ).filter { it.isNotBlank() }
 
-                if (mirrorTargetUuid != null) {
+                val candidateMirrorTargets = (mirrorTargetsByFinancialUuid[record.syncUuid].orEmpty() + payloadMirrorCandidates).distinct()
+
+                if (candidateMirrorTargets.size > 1) {
+                    val reason = "Espelho financeiro ambíguo/conflitante para '${record.syncUuid}': múltiplos alvos detectados (${candidateMirrorTargets.joinToString()})."
+                    conflictsToPersist.add(
+                        AdxConflictEntity(
+                            packageId = pkg.manifest.packageId,
+                            changeId = record.changeId,
+                            syncUuid = record.syncUuid,
+                            entityType = record.entityType,
+                            conflictCode = "AMBIGUOUS_MIRROR_CONFLICT",
+                            reason = reason,
+                            createdAtMillis = now
+                        )
+                    )
+                    return AdxReceiptItemConfirmationV1(
+                        syncUuid = record.syncUuid,
+                        entityType = record.entityType,
+                        changeId = record.changeId,
+                        changeSequence = record.changeSequence,
+                        contentDigest = record.contentDigest,
+                        outcome = AdxReceiptItemOutcomeV1.CONFLICT,
+                        reason = reason,
+                        localEntityId = prior?.localEntityId
+                    )
+                }
+
+                if (candidateMirrorTargets.size == 1) {
+                    val mirrorTargetUuid = candidateMirrorTargets.first()
                     val targetMapping = existingMappings[mirrorTargetUuid]
                     if (targetMapping != null) {
                         // Register mapping pointing to the SAME local transaction without creating a second expense/income!
@@ -958,12 +1246,40 @@ class AdxReceiverEngine(
                             reason = "Espelho financeiro vinculado ao evento '$mirrorTargetUuid' (dupla contagem bloqueada).",
                             localEntityId = linkedTxId
                         )
+                    } else {
+                        val reason = "Espelho financeiro '${record.syncUuid}' referencia evento alvo '$mirrorTargetUuid' ainda não consolidado."
+                        conflictsToPersist.add(
+                            AdxConflictEntity(
+                                packageId = pkg.manifest.packageId,
+                                changeId = record.changeId,
+                                syncUuid = record.syncUuid,
+                                entityType = record.entityType,
+                                conflictCode = "MIRROR_TARGET_UNRESOLVED",
+                                reason = reason,
+                                createdAtMillis = now
+                            )
+                        )
+                        return AdxReceiptItemConfirmationV1(
+                            syncUuid = record.syncUuid,
+                            entityType = record.entityType,
+                            changeId = record.changeId,
+                            changeSequence = record.changeSequence,
+                            contentDigest = record.contentDigest,
+                            outcome = AdxReceiptItemOutcomeV1.CONFLICT,
+                            reason = reason,
+                            localEntityId = prior?.localEntityId
+                        )
                     }
                 }
 
                 // Also block legacy/aggregate tollCost entry when individual toll_entries are already accounted for
+                val batchRef = p.stringOrNull("tollBatchUuid")
+                    ?: p.stringOrNull("toll_batch_uuid")
+                    ?: p.stringOrNull("batchUuid")
+                    ?: p.stringOrNull("batch_uuid")
                 val isAggregateToll = (p.boolOrNull("isAggregateTollCost") == true) ||
-                    (p.stringOrNull("tollBatchUuid")?.let { it in batchesWithIndividualTolls } == true)
+                    (p.boolOrNull("is_aggregate_toll_cost") == true) ||
+                    (batchRef?.let { it in batchesWithIndividualTolls } == true)
                 if (isAggregateToll) {
                     val mapping = buildMapping("adx_metadata", record.syncUuid)
                     commitAtomic(dryRun) {
@@ -983,8 +1299,8 @@ class AdxReceiverEngine(
 
                 val amountCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("amountCents", "plannedAmountCents", "totalAmountCents"),
-                    decimalKeys = listOf("amountBrl", "amount")
+                    centsKeys = listOf("amountCents", "plannedAmountCents", "totalAmountCents", "amount_cents", "planned_amount_cents", "total_amount_cents"),
+                    decimalKeys = listOf("amountBrl", "amount", "amount_brl", "totalAmount", "total_amount")
                 ) ?: return rejectedItem(record, "financial_entries sem valor monetário válido.")
                 if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em financial_entries.")
 
@@ -996,27 +1312,29 @@ class AdxReceiverEngine(
                 val status = parseStatus(p, TransactionStatus.SETTLED)
                 val effectiveCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("effectiveAmountCents"),
-                    decimalKeys = listOf("effectiveAmountBrl")
+                    centsKeys = listOf("effectiveAmountCents", "effective_amount_cents"),
+                    decimalKeys = listOf("effectiveAmountBrl", "effective_amount_brl")
                 ) ?: if (status == TransactionStatus.SETTLED) amountCents else 0L
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
-                val vehicleId = vehicleUuid?.let { resolveLocalVehicleId(it, existingMappings, existingVehicles) }
+                val vehicleId = vehicleUuid?.takeIf { it.isNotBlank() }?.let { resolveLocalVehicleId(it, existingMappings, existingVehicles) }
                 val txId = prior?.localEntityId ?: "tx_adx_${record.syncUuid}"
                 val defaultCat = if (txType == TransactionType.INCOME) CAT_INC_SERVICES else CAT_EXP_VEHICLE_OP
+                val dueDateMillis = extractDueDateMillisOrNull(p) ?: eventDateMillis
+                val settlementDateMillis = extractReceivedAtMillis(p, null)
+                    ?: if (status == TransactionStatus.SETTLED) eventDateMillis else null
                 val tx = TransactionEntity(
                     id = txId,
-                    title = p.stringOrNull("description") ?: p.stringOrNull("title") ?: "Lançamento AUTOVEX",
+                    title = p.stringOrNull("description") ?: p.stringOrNull("title") ?: p.stringOrNull("category") ?: "Lançamento AUTOVEX",
                     notes = p.stringOrNull("notes").orEmpty().ifBlank { "Importado via ADX • UUID ${record.syncUuid}" },
                     type = txType,
                     status = status,
                     plannedAmountCents = amountCents,
                     effectiveAmountCents = effectiveCents.coerceIn(0L, amountCents),
                     competencyDateMillis = eventDateMillis,
-                    dueDateMillis = p.longOrNull("dueDateMillis") ?: eventDateMillis,
-                    settlementDateMillis = p.longOrNull("settlementDateMillis")
-                        ?: if (status == TransactionStatus.SETTLED) eventDateMillis else null,
-                    categoryId = p.stringOrNull("categoryId") ?: defaultCat,
+                    dueDateMillis = dueDateMillis,
+                    settlementDateMillis = settlementDateMillis,
+                    categoryId = p.stringOrNull("categoryId") ?: p.stringOrNull("category_id") ?: defaultCat,
                     accountId = targetAccountId,
                     vehicleId = vehicleId,
                     vehicleCostType = if (vehicleId != null) VehicleCostType.OPERATIONAL else null,
@@ -1034,18 +1352,24 @@ class AdxReceiverEngine(
                 }
                 existingTransactions[tx.id] = tx
                 existingMappings[record.syncUuid] = mapping
-                return acceptedItem(record, tx.id, "Movimentação financeira independente importada.")
+                return acceptedItem(record, tx.id, "Movimentação financeira independente importada (${status.name}).")
             }
 
             "trip_entries" -> {
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
                 val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val modeRaw = (p.stringOrNull("tripMode") ?: p.stringOrNull("trip_mode") ?: p.stringOrNull("mode") ?: "PERSONAL").uppercase()
+                val modeRaw = (
+                    p.stringOrNull("tripMode")
+                        ?: p.stringOrNull("trip_mode")
+                        ?: p.stringOrNull("purpose")
+                        ?: p.stringOrNull("mode")
+                        ?: "PERSONAL"
+                    ).uppercase()
                 val tripMode = when (modeRaw) {
                     "WORK", "TRABALHO", "BUSINESS", "CORPORATE" -> TripMode.WORK
                     else -> TripMode.PERSONAL
                 }
-                val distanceKm = (p.decimalOrNull("distanceKm") ?: p.decimalOrNull("distance_km"))?.toDouble() ?: 0.0
+                val distanceKm = extractTripDistanceKm(p) ?: 0.0
                 if (distanceKm < 0.0) return rejectedItem(record, "Distância negativa inválida em trip_entries.")
 
                 val routeLabel = p.stringOrNull("routeLabel")
@@ -1139,11 +1463,21 @@ class AdxReceiverEngine(
                     resolveRateFromKmConfigMapping(existingMappings[cfgUuid])
                         ?: incomingByUuid[cfgUuid]?.let { parseKmRateCents(it.payload) }
                 }
-                val appliedRatePerKmCents = explicitTripRateCents
-                    ?: existingReimb?.ratePerKmCents?.takeIf { it > 0L }
-                    ?: configRateCents
-                    ?: existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L }
-                    ?: 145L
+                val priorRateSource = extractRateSourceFromMeta(prior?.metadataJson)
+                val isExistingRateLocked = existingReimb != null &&
+                    (existingReimb.amountReceivedCents > 0L || priorRateSource in setOf(RATE_SOURCE_EXPLICIT, RATE_SOURCE_KM_CONFIG))
+
+                val (appliedRatePerKmCents, resolvedRateSource) = when {
+                    explicitTripRateCents != null -> explicitTripRateCents to RATE_SOURCE_EXPLICIT
+                    isExistingRateLocked && existingReimb!!.ratePerKmCents > 0L ->
+                        existingReimb.ratePerKmCents to (priorRateSource ?: RATE_SOURCE_KM_CONFIG)
+                    configRateCents != null -> configRateCents to RATE_SOURCE_KM_CONFIG
+                    existingReimb?.ratePerKmCents?.takeIf { it > 0L } != null ->
+                        existingReimb!!.ratePerKmCents to (priorRateSource ?: RATE_SOURCE_FALLBACK)
+                    existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L } != null ->
+                        existingVehicles[vehicleId]!!.reimbursementRatePerKmCents to RATE_SOURCE_VEHICLE_DEFAULT
+                    else -> 145L to RATE_SOURCE_FALLBACK
+                }
 
                 val explicitEstimatedCents = parseMoneyFromNestedOrRoot(
                     nested = reimbObj,
@@ -1248,7 +1582,7 @@ class AdxReceiverEngine(
                     rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") -> {
                         return rejectedItem(record, "Reembolso KM em status PARTIALLY_RECEIVED exige valor recebido explícito.")
                     }
-                    rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") -> 0L
+                    rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") -> 0L
                     hasExplicitReimbursementLifecycle -> 0L
                     else -> existingReimb?.amountReceivedCents ?: 0L
                 }
@@ -1262,7 +1596,7 @@ class AdxReceiverEngine(
                     rawStatus in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountDueCents, finalReceivedCents)
                     rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountDueCents, finalReceivedCents)
                     rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, finalReceivedCents)
-                    rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "DUE", "DEVIDO") -> 0L
+                    rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO") -> 0L
                     else -> existingReimb?.amountRequestedCents ?: 0L
                 }
 
@@ -1361,7 +1695,8 @@ class AdxReceiverEngine(
                     originalPayload = p,
                     snapshot = kmSnapshot,
                     localReimbursementId = reimbursement?.id,
-                    localCashFlowTransactionId = activeLinkedTxId
+                    localCashFlowTransactionId = activeLinkedTxId,
+                    rateSource = resolvedRateSource
                 )
                 val mapping = buildMapping("vehicle_events", event.id, reimbursement?.id).copy(
                     metadataJson = enrichedMetaJson
@@ -1481,8 +1816,7 @@ class AdxReceiverEngine(
                             ?: tripNestedReimb?.decimalOrNull("distance_km")
                             ?: tripPayload?.decimalOrNull("reimbursableDistanceKm")
                             ?: tripPayload?.decimalOrNull("reimbursable_distance_km")
-                            ?: tripPayload?.decimalOrNull("distanceKm")
-                            ?: tripPayload?.decimalOrNull("distance_km")
+                            ?: tripPayload?.let { extractTripDistanceKm(it)?.let { d -> java.math.BigDecimal.valueOf(d) } }
                         )?.toDouble()
                         ?: existingReimb?.distanceKm?.takeIf { it > 0.0 }
                         ?: tripEvent?.distanceKm?.takeIf { it > 0.0 }
@@ -1493,6 +1827,7 @@ class AdxReceiverEngine(
 
                     val kmRateConfigUuid = p.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
                         ?: p.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                        ?: revenueKmRateConfigMap[record.syncUuid]
                         ?: tripNestedReimb?.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
                         ?: tripNestedReimb?.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
                         ?: tripPayload?.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
@@ -1507,14 +1842,31 @@ class AdxReceiverEngine(
                         resolveRateFromKmConfigMapping(existingMappings[cfgUuid])
                             ?: incomingByUuid[cfgUuid]?.let { parseKmRateCents(it.payload) }
                     }
-                    val resolvedRatePerKmCents = explicitRevRateCents
-                        ?: existingReimb?.ratePerKmCents?.takeIf { it > 0L }
-                        ?: configRateCents
-                        ?: existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L }
-                        ?: 0L
+                    val priorRateSource = extractRateSourceFromMeta(prior?.metadataJson)
+                        ?: extractRateSourceFromMeta(tripMapping?.metadataJson)
+                    val isExistingLocked = existingReimb != null &&
+                        (existingReimb.amountReceivedCents > 0L || priorRateSource in setOf(RATE_SOURCE_EXPLICIT, RATE_SOURCE_KM_CONFIG))
+
+                    val (resolvedRatePerKmCents, resolvedRateSource) = when {
+                        explicitRevRateCents != null -> explicitRevRateCents to RATE_SOURCE_EXPLICIT
+                        isExistingLocked && existingReimb!!.ratePerKmCents > 0L ->
+                            existingReimb.ratePerKmCents to (priorRateSource ?: RATE_SOURCE_KM_CONFIG)
+                        configRateCents != null -> configRateCents to RATE_SOURCE_KM_CONFIG
+                        existingReimb?.ratePerKmCents?.takeIf { it > 0L } != null ->
+                            existingReimb!!.ratePerKmCents to (priorRateSource ?: RATE_SOURCE_FALLBACK)
+                        existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L } != null ->
+                            existingVehicles[vehicleId]!!.reimbursementRatePerKmCents to RATE_SOURCE_VEHICLE_DEFAULT
+                        else -> 0L to RATE_SOURCE_FALLBACK
+                    }
+
+                    val canUpgradeUnreceivedFallback = existingReimb != null &&
+                        existingReimb.amountReceivedCents == 0L &&
+                        priorRateSource in setOf(RATE_SOURCE_FALLBACK, RATE_SOURCE_VEHICLE_DEFAULT) &&
+                        resolvedRateSource in setOf(RATE_SOURCE_EXPLICIT, RATE_SOURCE_KM_CONFIG)
 
                     val derivedKmDueCents = when {
-                        existingReimb != null && existingReimb.amountDueCents > 0L -> existingReimb.amountDueCents
+                        !canUpgradeUnreceivedFallback && existingReimb != null && existingReimb.amountDueCents > 0L ->
+                            existingReimb.amountDueCents
                         resolvedDistanceKm > 0.0 && resolvedRatePerKmCents > 0L ->
                             FinancialRulesEngine.calculateReimbursementDueCents(
                                 tripMode = TripMode.WORK,
@@ -1542,24 +1894,36 @@ class AdxReceiverEngine(
                     if ((explicitReceivedCents ?: 0L) < 0L || (explicitRequestedCents ?: 0L) < 0L) {
                         return rejectedItem(record, "Valores monetários negativos inválidos em revenue_entries.")
                     }
+
+                    val existingPaymentContribs = extractPaymentContributionsFromMeta(prior?.metadataJson)
+                    val paymentContribsSum = existingPaymentContribs.values.sum()
+                    val priorHeaderReceived = extractLongFromMeta(prior?.metadataJson, "_vexfin_header_received_cents")
+                    val hasStructuredPayTracking = existingPaymentContribs.isNotEmpty() || priorHeaderReceived != null
+
                     if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
-                        (explicitReceivedCents ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                        (explicitReceivedCents ?: paymentContribsSum.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
                     ) {
                         return rejectedItem(record, "Reembolso KM parcial exige valor recebido maior que zero.")
                     }
 
-                    val amountReceivedCents = when {
+                    val headerReceivedCents = when {
                         explicitReceivedCents != null -> explicitReceivedCents
-                        rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> amountDueCents
-                        rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") ->
-                            existingReimb?.amountReceivedCents ?: 0L
-                        else -> existingReimb?.amountReceivedCents ?: 0L
+                        rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") -> amountDueCents
+                        rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") -> 0L
+                        else -> priorHeaderReceived ?: 0L
                     }
+                    // Anti-double-counting: headerReceived + recorded revenue_payments NEVER sum twice!
+                    val amountReceivedCents = when {
+                        hasStructuredPayTracking || explicitReceivedCents != null || rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
+                            maxOf(headerReceivedCents, paymentContribsSum)
+                        else -> maxOf(headerReceivedCents, existingReimb?.amountReceivedCents ?: 0L)
+                    }
+
                     val amountRequestedCents = when {
                         explicitRequestedCents != null -> maxOf(explicitRequestedCents, amountReceivedCents)
-                        rawStatus in setOf("REQUESTED", "SOLICITADO", "RECEIVED", "RECEBIDO", "PAID", "SETTLED") ->
+                        rawStatus in setOf("REQUESTED", "SOLICITADO", "RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
                             maxOf(amountDueCents, amountReceivedCents)
-                        else -> existingReimb?.amountRequestedCents ?: 0L
+                        else -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountReceivedCents)
                     }
                     val effectiveStatus = FinancialRulesEngine.resolveReimbursementStatus(
                         amountDueCents = amountDueCents,
@@ -1575,8 +1939,7 @@ class AdxReceiverEngine(
                     val linkedIncomeTx: TransactionEntity? = when {
                         amountReceivedCents > 0L -> {
                             val effectiveReceiveDate = extractReceivedAtMillis(p, null)
-                                ?: p.longOrNull("settlementDateMillis")
-                                ?: p.longOrNull("settlement_date_millis")
+                                ?: existingLinkedTx?.settlementDateMillis
                                 ?: eventDateMillis
                             val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
                                 TransactionStatus.SETTLED
@@ -1632,7 +1995,9 @@ class AdxReceiverEngine(
                         updatedAtMillis = now
                     )).copy(
                         distanceKm = if ((existingReimb?.distanceKm ?: 0.0) > 0.0) existingReimb!!.distanceKm else resolvedDistanceKm,
-                        ratePerKmCents = if ((existingReimb?.ratePerKmCents ?: 0L) > 0L) existingReimb!!.ratePerKmCents else resolvedRatePerKmCents,
+                        ratePerKmCents = if (canUpgradeUnreceivedFallback || (existingReimb?.ratePerKmCents ?: 0L) == 0L) {
+                            resolvedRatePerKmCents
+                        } else existingReimb!!.ratePerKmCents,
                         amountDueCents = amountDueCents,
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
@@ -1641,7 +2006,14 @@ class AdxReceiverEngine(
                         updatedAtMillis = now
                     )
 
-                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id)
+                    val trackingFields = linkedMapOf<String, AdxJsonValue>(
+                        "_vexfin_rate_source" to AdxJsonValue.Str(resolvedRateSource),
+                        "_vexfin_header_received_cents" to AdxJsonValue.Num(headerReceivedCents.toString()),
+                        "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs)
+                    )
+                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id).copy(
+                        metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
+                    )
                     commitAtomic(dryRun) {
                         linkedIncomeTx?.let { transactionDao.upsert(it) }
                         reimbursementDao.upsert(reimbursement)
@@ -1661,6 +2033,8 @@ class AdxReceiverEngine(
                     val associatedTolls = (
                         linkedTollTripUuid?.let { tripAssociatedTollsMap[it] }.orEmpty() + directTolls
                     ).distinct()
+                    associatedTolls.forEach { tollUuid -> tollCoveredByRevenueMap[tollUuid] = record.syncUuid }
+
                     val sumTollsCents = associatedTolls.sumOf { tollUuid ->
                         val fromIncoming = incomingByUuid[tollUuid]?.payload?.let { tp -> parseTollAmountCents(tp) }
                         val mappedEventId = existingMappings[tollUuid]?.localEntityId ?: "ev_adx_$tollUuid"
@@ -1716,22 +2090,35 @@ class AdxReceiverEngine(
                     if ((explicitReceivedCents ?: 0L) < 0L || (explicitRequestedCents ?: 0L) < 0L) {
                         return rejectedItem(record, "Valores monetários negativos inválidos em revenue_entries.")
                     }
+
+                    val existingPaymentContribs = extractPaymentContributionsFromMeta(prior?.metadataJson)
+                    val paymentContribsSum = existingPaymentContribs.values.sum()
+                    val priorHeaderReceived = extractLongFromMeta(prior?.metadataJson, "_vexfin_header_received_cents")
+                    val hasStructuredPayTracking = existingPaymentContribs.isNotEmpty() || priorHeaderReceived != null
+
                     if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
-                        (explicitReceivedCents ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                        (explicitReceivedCents ?: paymentContribsSum.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
                     ) {
                         return rejectedItem(record, "Reembolso de pedágio parcial exige valor recebido maior que zero.")
                     }
 
-                    val amountReceivedCents = when {
+                    val headerReceivedCents = when {
                         explicitReceivedCents != null -> explicitReceivedCents
-                        rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> amountDueCents
-                        else -> existingReimb?.amountReceivedCents ?: 0L
+                        rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") -> amountDueCents
+                        rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") -> 0L
+                        else -> priorHeaderReceived ?: 0L
                     }
+                    val amountReceivedCents = when {
+                        hasStructuredPayTracking || explicitReceivedCents != null || rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
+                            maxOf(headerReceivedCents, paymentContribsSum)
+                        else -> maxOf(headerReceivedCents, existingReimb?.amountReceivedCents ?: 0L)
+                    }
+
                     val amountRequestedCents = when {
                         explicitRequestedCents != null -> maxOf(explicitRequestedCents, amountReceivedCents)
-                        rawStatus in setOf("REQUESTED", "SOLICITADO", "RECEIVED", "RECEBIDO", "PAID", "SETTLED") ->
+                        rawStatus in setOf("REQUESTED", "SOLICITADO", "RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
                             maxOf(amountDueCents, amountReceivedCents)
-                        else -> existingReimb?.amountRequestedCents ?: 0L
+                        else -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountReceivedCents)
                     }
                     val effectiveStatus = FinancialRulesEngine.resolveReimbursementStatus(
                         amountDueCents = amountDueCents,
@@ -1747,8 +2134,7 @@ class AdxReceiverEngine(
                     val linkedIncomeTx: TransactionEntity? = when {
                         amountReceivedCents > 0L -> {
                             val effectiveReceiveDate = extractReceivedAtMillis(p, null)
-                                ?: p.longOrNull("settlementDateMillis")
-                                ?: p.longOrNull("settlement_date_millis")
+                                ?: existingLinkedTx?.settlementDateMillis
                                 ?: eventDateMillis
                             val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
                                 TransactionStatus.SETTLED
@@ -1804,7 +2190,14 @@ class AdxReceiverEngine(
                         updatedAtMillis = now
                     )
 
-                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id)
+                    val trackingFields = linkedMapOf<String, AdxJsonValue>(
+                        "_vexfin_header_received_cents" to AdxJsonValue.Num(headerReceivedCents.toString()),
+                        "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs),
+                        "_vexfin_covered_tolls" to AdxJsonValue.Arr(associatedTolls.map { AdxJsonValue.Str(it) })
+                    )
+                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id).copy(
+                        metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
+                    )
                     commitAtomic(dryRun) {
                         linkedIncomeTx?.let { transactionDao.upsert(it) }
                         reimbursementDao.upsert(reimbursement)
@@ -1829,12 +2222,34 @@ class AdxReceiverEngine(
 
                     val txId = prior?.localEntityId ?: "tx_adx_${record.syncUuid}"
                     val existingTx = existingTransactions[txId]
-                    val preservedEffective = existingTx?.effectiveAmountCents ?: 0L
+                    val existingPaymentContribs = extractPaymentContributionsFromMeta(prior?.metadataJson)
+                    val paymentContribsSum = existingPaymentContribs.values.sum()
+                    val priorHeaderReceived = extractLongFromMeta(prior?.metadataJson, "_vexfin_header_received_cents")
+                    val hasStructuredPayTracking = existingPaymentContribs.isNotEmpty() || priorHeaderReceived != null
+
+                    val parsedStatus = parseStatus(p, TransactionStatus.PLANNED)
+                    val explicitEffective = parseReimbursementReceivedCents(p)
+                        ?: AdxCanonicalJson.parseMoneyToCents(
+                            p,
+                            centsKeys = listOf("effectiveAmountCents", "effective_amount_cents"),
+                            decimalKeys = listOf("effectiveAmountBrl", "effective_amount_brl")
+                        )
+                    val headerReceivedCents = when {
+                        explicitEffective != null -> explicitEffective
+                        parsedStatus == TransactionStatus.SETTLED -> plannedCents
+                        else -> priorHeaderReceived ?: 0L
+                    }
+                    val preservedEffective = when {
+                        hasStructuredPayTracking || explicitEffective != null || parsedStatus == TransactionStatus.SETTLED ->
+                            maxOf(headerReceivedCents, paymentContribsSum)
+                        else -> maxOf(headerReceivedCents, existingTx?.effectiveAmountCents ?: 0L)
+                    }
                     val status = when {
                         preservedEffective >= plannedCents && plannedCents > 0L -> TransactionStatus.SETTLED
                         preservedEffective > 0L -> TransactionStatus.PARTIALLY_SETTLED
-                        else -> parseStatus(p, TransactionStatus.PLANNED)
+                        else -> parsedStatus
                     }
+                    val dueDateMillis = extractDueDateMillisOrNull(p) ?: eventDateMillis
                     val tx = TransactionEntity(
                         id = txId,
                         title = p.stringOrNull("description") ?: p.stringOrNull("title") ?: "Receita AUTOVEX",
@@ -1844,8 +2259,9 @@ class AdxReceiverEngine(
                         plannedAmountCents = plannedCents,
                         effectiveAmountCents = preservedEffective.coerceAtMost(plannedCents),
                         competencyDateMillis = eventDateMillis,
-                        dueDateMillis = p.longOrNull("dueDateMillis") ?: p.longOrNull("due_date_millis") ?: eventDateMillis,
-                        settlementDateMillis = existingTx?.settlementDateMillis,
+                        dueDateMillis = dueDateMillis,
+                        settlementDateMillis = existingTx?.settlementDateMillis
+                            ?: if (status == TransactionStatus.SETTLED) (extractReceivedAtMillis(p, null) ?: eventDateMillis) else null,
                         categoryId = p.stringOrNull("categoryId") ?: p.stringOrNull("category_id") ?: CAT_INC_SERVICES,
                         accountId = targetAccountId,
                         externalSource = ExternalSourceSystem.AUTOVEX_ADX,
@@ -1854,7 +2270,13 @@ class AdxReceiverEngine(
                         syncVersion = record.recordVersion.toInt(),
                         updatedAtMillis = now
                     )
-                    val mapping = buildMapping("transactions", tx.id)
+                    val trackingFields = linkedMapOf<String, AdxJsonValue>(
+                        "_vexfin_header_received_cents" to AdxJsonValue.Num(headerReceivedCents.toString()),
+                        "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs)
+                    )
+                    val mapping = buildMapping("transactions", tx.id).copy(
+                        metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
+                    )
                     commitAtomic(dryRun) {
                         transactionDao.upsert(tx)
                         adxReceiverDao.upsertMapping(mapping)
@@ -1867,12 +2289,6 @@ class AdxReceiverEngine(
             }
 
             "revenue_payments" -> {
-                val parentUuid = p.stringOrNull("revenueEntryUuid")
-                    ?: p.stringOrNull("revenue_entry_uuid")
-                    ?: return rejectedItem(record, "revenue_payments sem referência revenueEntryUuid.")
-                val parentMapping = existingMappings[parentUuid]
-                    ?: return rejectedItem(record, "Receita pai '$parentUuid' não encontrada para pagamento.")
-
                 val paidCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
                     centsKeys = listOf("amountCents", "amount_cents", "paidAmountCents", "paid_amount_cents"),
@@ -1880,185 +2296,497 @@ class AdxReceiverEngine(
                 ) ?: return rejectedItem(record, "revenue_payments sem valor de pagamento válido.")
                 if (paidCents <= 0L) return rejectedItem(record, "Pagamento de receita deve ser positivo.")
 
-                val priorPaidDelta = prior?.metadataJson?.takeIf { it.isNotBlank() }?.let { raw ->
-                    try {
-                        val oldObj = AdxCanonicalJson.parseObject(raw)
-                        AdxCanonicalJson.parseMoneyToCents(
-                            oldObj,
-                            centsKeys = listOf("amountCents", "paidAmountCents"),
-                            decimalKeys = listOf("amountBrl", "paidAmountBrl", "amount")
-                        ) ?: 0L
-                    } catch (_: Exception) { 0L }
-                } ?: 0L
-
-                if (parentMapping.localTable == "reimbursements") {
-                    val parentReimb = existingReimbursements[parentMapping.localEntityId]
-                        ?: reimbursementDao.getById(parentMapping.localEntityId)
-                        ?: return rejectedItem(record, "Reembolso pai '${parentMapping.localEntityId}' indisponível para pagamento.")
-
-                    val newReceived = (parentReimb.amountReceivedCents - priorPaidDelta + paidCents).coerceAtLeast(0L)
-                    val newRequested = maxOf(parentReimb.amountRequestedCents, newReceived)
-                    val newStatus = FinancialRulesEngine.resolveReimbursementStatus(
-                        amountDueCents = parentReimb.amountDueCents,
-                        amountRequestedCents = newRequested,
-                        amountReceivedCents = newReceived
-                    )
-
-                    val txId = parentReimb.linkedCashFlowTransactionId
-                        ?: prior?.secondaryLocalId
-                        ?: "tx_reimb_pay_${record.syncUuid}"
-                    val existingTx = existingTransactions[txId] ?: transactionDao.getById(txId)
-
-                    val txStatus = if (newReceived >= parentReimb.amountDueCents && parentReimb.amountDueCents > 0L) {
-                        TransactionStatus.SETTLED
-                    } else {
-                        TransactionStatus.PARTIALLY_SETTLED
-                    }
-                    val linkedIncomeTx = TransactionEntity(
-                        id = txId,
-                        title = "Recebimento: ${parentReimb.description}",
-                        notes = "Pagamento de reembolso ADX • UUID ${record.syncUuid} • Pai $parentUuid",
-                        type = TransactionType.INCOME,
-                        status = txStatus,
-                        plannedAmountCents = maxOf(parentReimb.amountDueCents, newReceived),
-                        effectiveAmountCents = newReceived,
-                        competencyDateMillis = eventDateMillis,
-                        dueDateMillis = eventDateMillis,
-                        settlementDateMillis = eventDateMillis,
-                        categoryId = CAT_INC_REIMB,
-                        accountId = targetAccountId,
-                        vehicleId = parentReimb.vehicleId,
-                        reimbursementId = parentReimb.id,
-                        externalSource = ExternalSourceSystem.AUTOVEX_ADX,
-                        externalRecordId = "${record.syncUuid}:reimbursement_payment",
-                        syncState = SyncState.SYNCED,
-                        syncVersion = record.recordVersion.toInt(),
-                        updatedAtMillis = now
-                    )
-
-                    val updatedReimb = parentReimb.copy(
-                        amountReceivedCents = newReceived,
-                        amountRequestedCents = newRequested,
-                        status = newStatus,
-                        linkedCashFlowTransactionId = linkedIncomeTx.id,
-                        updatedAtMillis = now
-                    )
-                    val mapping = buildMapping("reimbursements", updatedReimb.id, linkedIncomeTx.id)
-                    commitAtomic(dryRun) {
-                        transactionDao.upsert(linkedIncomeTx)
-                        reimbursementDao.upsert(updatedReimb)
-                        adxReceiverDao.upsertMapping(mapping)
-                        recordLegacyImportLog(pkg, record, updatedReimb.id)
-                    }
-                    existingTransactions[linkedIncomeTx.id] = linkedIncomeTx
-                    existingReimbursements[updatedReimb.id] = updatedReimb
-                    existingMappings[record.syncUuid] = mapping
-                    return acceptedItem(
-                        record,
-                        updatedReimb.id,
-                        "Pagamento aplicado ao reembolso pai (${newStatus.name}, recebido ${newReceived}c) com entrada financeira única."
-                    )
-                } else {
-                    val parentTx = existingTransactions[parentMapping.localEntityId]
-                        ?: transactionDao.getById(parentMapping.localEntityId)
-                        ?: return rejectedItem(record, "Lançamento local da receita pai '$parentUuid' indisponível.")
-
-                    val newEffective = (parentTx.effectiveAmountCents - priorPaidDelta + paidCents).coerceAtLeast(0L)
-                    val newPlanned = maxOf(parentTx.plannedAmountCents, newEffective)
-                    val newStatus = when {
-                        newEffective >= newPlanned && newPlanned > 0L -> TransactionStatus.SETTLED
-                        newEffective > 0L -> TransactionStatus.PARTIALLY_SETTLED
-                        else -> parentTx.status
-                    }
-                    val updatedParent = parentTx.copy(
-                        plannedAmountCents = newPlanned,
-                        effectiveAmountCents = newEffective,
-                        status = newStatus,
-                        settlementDateMillis = eventDateMillis,
-                        updatedAtMillis = now
-                    )
-                    val mapping = buildMapping("transactions", updatedParent.id, parentUuid)
-                    commitAtomic(dryRun) {
-                        transactionDao.upsert(updatedParent)
-                        adxReceiverDao.upsertMapping(mapping)
-                        recordLegacyImportLog(pkg, record, updatedParent.id)
-                    }
-                    existingTransactions[updatedParent.id] = updatedParent
-                    existingMappings[record.syncUuid] = mapping
-                    return acceptedItem(
-                        record,
-                        updatedParent.id,
-                        "Pagamento aplicado à receita pai (${newStatus.name}) sem duplicar receita."
-                    )
+                val explicitAllocResult = extractExplicitPaymentAllocations(p)
+                if (explicitAllocResult.errorMessage != null) {
+                    return rejectedItem(record, explicitAllocResult.errorMessage)
                 }
+                val explicitAllocations = explicitAllocResult.allocations
+
+                val targetUuids = (
+                    explicitAllocations?.keys.orEmpty() +
+                        collectPaymentTargetRevenueUuids(p, paymentToRevenuesMap[record.syncUuid])
+                    ).distinct()
+
+                if (targetUuids.isEmpty()) {
+                    return rejectedItem(record, "revenue_payments sem referência revenueEntryUuid.")
+                }
+
+                val missingParent = targetUuids.firstOrNull { existingMappings[it] == null }
+                if (missingParent != null) {
+                    return rejectedItem(record, "Receita pai '$missingParent' não encontrada para pagamento.")
+                }
+
+                if (explicitAllocations != null) {
+                    val allocSum = explicitAllocations.values.sum()
+                    if (allocSum != paidCents) {
+                        val reason = "Soma das alocações (${allocSum}c) difere do valor pago (${paidCents}c) em pagamento consolidado."
+                        conflictsToPersist.add(
+                            AdxConflictEntity(
+                                packageId = pkg.manifest.packageId,
+                                changeId = record.changeId,
+                                syncUuid = record.syncUuid,
+                                entityType = record.entityType,
+                                conflictCode = "CONSOLIDATED_PAYMENT_CONFLICT",
+                                reason = reason,
+                                createdAtMillis = now
+                            )
+                        )
+                        return AdxReceiptItemConfirmationV1(
+                            syncUuid = record.syncUuid,
+                            entityType = record.entityType,
+                            changeId = record.changeId,
+                            changeSequence = record.changeSequence,
+                            contentDigest = record.contentDigest,
+                            outcome = AdxReceiptItemOutcomeV1.CONFLICT,
+                            reason = reason,
+                            localEntityId = prior?.localEntityId
+                        )
+                    }
+                }
+
+                // Recover previous allocations of THIS payment record (fixes snake_case priorPaidDelta bug)
+                val priorAllocations = extractPriorPaymentAllocations(prior?.metadataJson, targetUuids)
+
+                // Compute remaining balance on each target BEFORE this payment's new allocation
+                val remainingByTarget = linkedMapOf<String, Long>()
+                for (revUuid in targetUuids) {
+                    val parentMap = existingMappings[revUuid]!!
+                    val prevContribs = extractPaymentContributionsFromMeta(parentMap.metadataJson)
+                    val priorHeader = extractLongFromMeta(parentMap.metadataJson, "_vexfin_header_received_cents")
+                    val hasTracking = prevContribs.isNotEmpty() || priorHeader != null
+                    val otherPaymentsSum = (prevContribs - record.syncUuid).values.sum()
+                    val selfPriorContrib = priorAllocations[revUuid] ?: prevContribs[record.syncUuid] ?: 0L
+
+                    if (parentMap.localTable == "reimbursements") {
+                        val parentReimb = existingReimbursements[parentMap.localEntityId]
+                            ?: reimbursementDao.getById(parentMap.localEntityId)
+                            ?: return rejectedItem(record, "Reembolso pai '${parentMap.localEntityId}' indisponível para pagamento.")
+                        val settledWithoutSelf = if (hasTracking) {
+                            maxOf(priorHeader ?: 0L, otherPaymentsSum)
+                        } else {
+                            (parentReimb.amountReceivedCents - selfPriorContrib).coerceAtLeast(0L)
+                        }
+                        remainingByTarget[revUuid] = (parentReimb.amountDueCents - settledWithoutSelf).coerceAtLeast(0L)
+                    } else {
+                        val parentTx = existingTransactions[parentMap.localEntityId]
+                            ?: transactionDao.getById(parentMap.localEntityId)
+                            ?: return rejectedItem(record, "Lançamento local da receita pai '$revUuid' indisponível.")
+                        val settledWithoutSelf = if (hasTracking) {
+                            maxOf(priorHeader ?: 0L, otherPaymentsSum)
+                        } else {
+                            (parentTx.effectiveAmountCents - selfPriorContrib).coerceAtLeast(0L)
+                        }
+                        remainingByTarget[revUuid] = (parentTx.plannedAmountCents - settledWithoutSelf).coerceAtLeast(0L)
+                    }
+                }
+
+                val finalAllocations: Map<String, Long> = when {
+                    explicitAllocations != null -> explicitAllocations
+                    targetUuids.size == 1 -> mapOf(targetUuids.first() to paidCents)
+                    else -> {
+                        val totalRemaining = remainingByTarget.values.sum()
+                        if (totalRemaining > 0L && paidCents == totalRemaining) {
+                            remainingByTarget.filterValues { it > 0L }
+                        } else {
+                            val reason = "Pagamento consolidado '${record.syncUuid}' (${paidCents}c) para ${targetUuids.size} receitas (saldo em aberto ${totalRemaining}c) sem detalhamento explícito de rateio."
+                            conflictsToPersist.add(
+                                AdxConflictEntity(
+                                    packageId = pkg.manifest.packageId,
+                                    changeId = record.changeId,
+                                    syncUuid = record.syncUuid,
+                                    entityType = record.entityType,
+                                    conflictCode = "CONSOLIDATED_PAYMENT_CONFLICT",
+                                    reason = reason,
+                                    createdAtMillis = now
+                                )
+                            )
+                            return AdxReceiptItemConfirmationV1(
+                                syncUuid = record.syncUuid,
+                                entityType = record.entityType,
+                                changeId = record.changeId,
+                                changeSequence = record.changeSequence,
+                                contentDigest = record.contentDigest,
+                                outcome = AdxReceiptItemOutcomeV1.CONFLICT,
+                                reason = reason,
+                                localEntityId = prior?.localEntityId
+                            )
+                        }
+                    }
+                }
+
+                val allTouchedTargets = (priorAllocations.keys + finalAllocations.keys).distinct()
+                val payDateMillis = extractReceivedAtMillis(p, null) ?: eventDateMillis
+                val updatedParentMappings = mutableListOf<AdxEntityMappingEntity>()
+                val txsToUpsert = mutableListOf<TransactionEntity>()
+                val reimbsToUpsert = mutableListOf<ReimbursementEntity>()
+                var primaryLocalId: String? = null
+                var primarySecondaryId: String? = null
+                var primaryLocalTable = "reimbursements"
+
+                for (revUuid in allTouchedTargets) {
+                    val parentMap = existingMappings[revUuid] ?: continue
+                    val allocCents = finalAllocations[revUuid] ?: 0L
+                    val prevContribs = extractPaymentContributionsFromMeta(parentMap.metadataJson).toMutableMap()
+                    val priorHeader = extractLongFromMeta(parentMap.metadataJson, "_vexfin_header_received_cents")
+                    val hasTracking = prevContribs.isNotEmpty() || priorHeader != null
+                    val selfPriorContrib = priorAllocations[revUuid] ?: prevContribs[record.syncUuid] ?: 0L
+
+                    if (allocCents > 0L) {
+                        prevContribs[record.syncUuid] = allocCents
+                    } else {
+                        prevContribs.remove(record.syncUuid)
+                    }
+                    val contribsSum = prevContribs.values.sum()
+
+                    if (parentMap.localTable == "reimbursements") {
+                        val parentReimb = existingReimbursements[parentMap.localEntityId]
+                            ?: reimbursementDao.getById(parentMap.localEntityId)
+                            ?: continue
+                        val newReceived = if (hasTracking) {
+                            maxOf(priorHeader ?: 0L, contribsSum)
+                        } else {
+                            // Legacy parent without structured tracking: apply delta safely without double-counting already-acknowledged header receipt
+                            val deltaAdjusted = (parentReimb.amountReceivedCents - selfPriorContrib + allocCents).coerceAtLeast(0L)
+                            maxOf(deltaAdjusted, contribsSum)
+                        }
+                        val newRequested = maxOf(parentReimb.amountRequestedCents, newReceived)
+                        val newStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = parentReimb.amountDueCents,
+                            amountRequestedCents = newRequested,
+                            amountReceivedCents = newReceived
+                        )
+
+                        val txId = parentReimb.linkedCashFlowTransactionId
+                            ?: if (targetUuids.size == 1 && prior?.secondaryLocalId != null) prior.secondaryLocalId!! else "tx_reimb_pay_${revUuid}"
+                        val existingTx = existingTransactions[txId] ?: transactionDao.getById(txId)
+                        val linkedIncomeTx: TransactionEntity? = when {
+                            newReceived > 0L -> {
+                                val txStatus = if (newReceived >= parentReimb.amountDueCents && parentReimb.amountDueCents > 0L) {
+                                    TransactionStatus.SETTLED
+                                } else {
+                                    TransactionStatus.PARTIALLY_SETTLED
+                                }
+                                TransactionEntity(
+                                    id = txId,
+                                    title = "Recebimento: ${parentReimb.description}",
+                                    notes = "Pagamento de reembolso ADX • UUID ${record.syncUuid} • Pai $revUuid",
+                                    type = TransactionType.INCOME,
+                                    status = txStatus,
+                                    plannedAmountCents = maxOf(parentReimb.amountDueCents, newReceived),
+                                    effectiveAmountCents = newReceived,
+                                    competencyDateMillis = payDateMillis,
+                                    dueDateMillis = payDateMillis,
+                                    settlementDateMillis = payDateMillis,
+                                    categoryId = CAT_INC_REIMB,
+                                    accountId = targetAccountId,
+                                    vehicleId = parentReimb.vehicleId,
+                                    reimbursementId = parentReimb.id,
+                                    externalSource = ExternalSourceSystem.AUTOVEX_ADX,
+                                    externalRecordId = "${revUuid}:reimbursement_payment",
+                                    syncState = SyncState.SYNCED,
+                                    syncVersion = record.recordVersion.toInt(),
+                                    updatedAtMillis = now
+                                )
+                            }
+                            existingTx != null && existingTx.status != TransactionStatus.CANCELLED -> {
+                                existingTx.copy(
+                                    status = TransactionStatus.CANCELLED,
+                                    effectiveAmountCents = 0L,
+                                    updatedAtMillis = now
+                                )
+                            }
+                            else -> null
+                        }
+
+                        val updatedReimb = parentReimb.copy(
+                            amountReceivedCents = newReceived,
+                            amountRequestedCents = newRequested,
+                            status = newStatus,
+                            linkedCashFlowTransactionId = if (newReceived > 0L) linkedIncomeTx?.id else null,
+                            updatedAtMillis = now
+                        )
+                        linkedIncomeTx?.let { txsToUpsert.add(it) }
+                        reimbsToUpsert.add(updatedReimb)
+
+                        val updatedParentMeta = mergeMetadataFields(
+                            parentMap.metadataJson,
+                            mapOf(
+                                "_vexfin_header_received_cents" to AdxJsonValue.Num((priorHeader ?: 0L).toString()),
+                                "_vexfin_payment_contributions" to encodePaymentContributions(prevContribs)
+                            )
+                        )
+                        updatedParentMappings.add(
+                            parentMap.copy(
+                                secondaryLocalId = if (newReceived > 0L) linkedIncomeTx?.id else null,
+                                metadataJson = updatedParentMeta,
+                                updatedAtMillis = now
+                            )
+                        )
+                        if (primaryLocalId == null) {
+                            primaryLocalTable = "reimbursements"
+                            primaryLocalId = updatedReimb.id
+                            primarySecondaryId = linkedIncomeTx?.id
+                        }
+                    } else {
+                        val parentTx = existingTransactions[parentMap.localEntityId]
+                            ?: transactionDao.getById(parentMap.localEntityId)
+                            ?: continue
+                        val newEffective = if (hasTracking) {
+                            maxOf(priorHeader ?: 0L, contribsSum)
+                        } else {
+                            val deltaAdjusted = (parentTx.effectiveAmountCents - selfPriorContrib + allocCents).coerceAtLeast(0L)
+                            maxOf(deltaAdjusted, contribsSum)
+                        }
+                        val newPlanned = maxOf(parentTx.plannedAmountCents, newEffective)
+                        val newStatus = when {
+                            newEffective >= newPlanned && newPlanned > 0L -> TransactionStatus.SETTLED
+                            newEffective > 0L -> TransactionStatus.PARTIALLY_SETTLED
+                            else -> parentTx.status
+                        }
+                        val updatedParent = parentTx.copy(
+                            plannedAmountCents = newPlanned,
+                            effectiveAmountCents = newEffective,
+                            status = newStatus,
+                            settlementDateMillis = if (newEffective > 0L) payDateMillis else parentTx.settlementDateMillis,
+                            updatedAtMillis = now
+                        )
+                        txsToUpsert.add(updatedParent)
+                        val updatedParentMeta = mergeMetadataFields(
+                            parentMap.metadataJson,
+                            mapOf(
+                                "_vexfin_header_received_cents" to AdxJsonValue.Num((priorHeader ?: 0L).toString()),
+                                "_vexfin_payment_contributions" to encodePaymentContributions(prevContribs)
+                            )
+                        )
+                        updatedParentMappings.add(
+                            parentMap.copy(
+                                metadataJson = updatedParentMeta,
+                                updatedAtMillis = now
+                            )
+                        )
+                        if (primaryLocalId == null) {
+                            primaryLocalTable = "transactions"
+                            primaryLocalId = updatedParent.id
+                            primarySecondaryId = revUuid
+                        }
+                    }
+                }
+
+                val paymentMeta = mergeMetadataFields(
+                    canonicalMeta,
+                    mapOf("_vexfin_payment_allocations" to encodePaymentContributions(finalAllocations))
+                )
+                val mapping = buildMapping(
+                    primaryLocalTable,
+                    primaryLocalId ?: record.syncUuid,
+                    if (finalAllocations.size > 1) record.syncUuid else primarySecondaryId
+                ).copy(metadataJson = paymentMeta)
+
+                commitAtomic(dryRun) {
+                    txsToUpsert.forEach { transactionDao.upsert(it) }
+                    reimbsToUpsert.forEach { reimbursementDao.upsert(it) }
+                    updatedParentMappings.forEach { adxReceiverDao.upsertMapping(it) }
+                    adxReceiverDao.upsertMapping(mapping)
+                    recordLegacyImportLog(pkg, record, primaryLocalId ?: record.syncUuid)
+                }
+                txsToUpsert.forEach { existingTransactions[it.id] = it }
+                reimbsToUpsert.forEach { existingReimbursements[it.id] = it }
+                updatedParentMappings.forEach { existingMappings[it.syncUuid] = it }
+                existingMappings[record.syncUuid] = mapping
+
+                val summaryMsg = if (finalAllocations.size > 1) {
+                    "Pagamento consolidado (${paidCents}c) conciliado em ${finalAllocations.size} receitas sem dupla contagem."
+                } else {
+                    "Pagamento aplicado à receita pai (${paidCents}c) com entrada financeira única."
+                }
+                return acceptedItem(record, primaryLocalId ?: record.syncUuid, summaryMsg)
             }
 
             "toll_reimbursement_history" -> {
+                val relatedTollUuid = auditToTollMap[record.syncUuid]
+                    ?: p.stringOrNull("tollEntryUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("toll_entry_uuid")?.takeIf { it.isNotBlank() }
+                val relatedTripUuid = auditToTripMap[record.syncUuid]
+                    ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+                val relatedBatchUuid = auditToBatchMap[record.syncUuid]
+                    ?: p.stringOrNull("tollBatchUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("toll_batch_uuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("batchUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("batch_uuid")?.takeIf { it.isNotBlank() }
+
+                val rawStatus = (
+                    p.stringOrNull("status")
+                        ?: p.stringOrNull("state")
+                        ?: p.stringOrNull("reimbursementStatus")
+                        ?: p.stringOrNull("reimbursement_status")
+                    )?.uppercase()
+                val explicitReceivedCents = parseReimbursementReceivedCents(p)
+                val explicitReceivedDate = extractReceivedAtMillis(p, null)
+                val hasCashReceiptProof = (explicitReceivedCents != null && explicitReceivedCents > 0L) ||
+                    explicitReceivedDate != null ||
+                    rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED")
+                val hasAuditTransitionMarkers = p.stringOrNull("operationType") != null ||
+                    p.stringOrNull("operation_type") != null ||
+                    p.entries.containsKey("previousReimbursed") ||
+                    p.entries.containsKey("previous_reimbursed") ||
+                    p.entries.containsKey("newReimbursed") ||
+                    p.entries.containsKey("new_reimbursed")
+
+                // 1. AUTOVEX Audit Transition Log (e.g., 155 batch history events without cash proof or explicit open lifecycle):
+                // Must NEVER generate 155 fake receivables or fake cash inflows!
+                val isUnverifiedAuditEvent = (hasAuditTransitionMarkers && rawStatus == null && !hasCashReceiptProof) ||
+                    (rawStatus == "REIMBURSED" && !hasCashReceiptProof)
+                if (isUnverifiedAuditEvent) {
+                    val linkedTollLocalId = relatedTollUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" }
+                    val mapping = buildMapping(
+                        localTable = "adx_audit_history",
+                        localId = linkedTollLocalId ?: record.syncUuid,
+                        secondaryId = relatedBatchUuid ?: relatedTollUuid
+                    )
+                    commitAtomic(dryRun) {
+                        adxReceiverDao.upsertMapping(mapping)
+                        recordLegacyImportLog(pkg, record, mapping.localEntityId)
+                    }
+                    existingMappings[record.syncUuid] = mapping
+                    return acceptedItem(
+                        record,
+                        mapping.localEntityId,
+                        "Histórico de transição de pedágio auditado sem gerar recebível ou entrada de caixa fictícia."
+                    )
+                }
+
+                // 2. Anti-duplication against revenue_entries covering the same toll
+                val coveringRevUuid = relatedTollUuid?.let { tollCoveredByRevenueMap[it] }
+                if (coveringRevUuid != null) {
+                    val coveringRevMap = existingMappings[coveringRevUuid]
+                    if (coveringRevMap != null) {
+                        val mapping = buildMapping(
+                            localTable = coveringRevMap.localTable,
+                            localId = coveringRevMap.localEntityId,
+                            secondaryId = coveringRevMap.secondaryLocalId
+                        )
+                        commitAtomic(dryRun) {
+                            adxReceiverDao.upsertMapping(mapping)
+                            recordLegacyImportLog(pkg, record, coveringRevMap.localEntityId)
+                        }
+                        existingMappings[record.syncUuid] = mapping
+                        return AdxReceiptItemConfirmationV1(
+                            syncUuid = record.syncUuid,
+                            entityType = record.entityType,
+                            changeId = record.changeId,
+                            changeSequence = record.changeSequence,
+                            contentDigest = record.contentDigest,
+                            outcome = AdxReceiptItemOutcomeV1.DUPLICATE,
+                            reason = "Pedágio '$relatedTollUuid' já conciliado pela receita '$coveringRevUuid' (duplicidade bloqueada).",
+                            localEntityId = coveringRevMap.localEntityId
+                        )
+                    }
+                }
+
                 val amountCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("amountCents", "reimbursedAmountCents", "amountDueCents"),
-                    decimalKeys = listOf("amountBrl", "amount")
+                    centsKeys = listOf("amountCents", "reimbursedAmountCents", "amountDueCents", "amount_cents", "reimbursed_amount_cents", "amount_due_cents"),
+                    decimalKeys = listOf("amountBrl", "amount", "amount_brl")
                 ) ?: return rejectedItem(record, "Reembolso sem valor monetário válido.")
                 if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em toll_reimbursement_history.")
 
-                val stateRaw = (p.stringOrNull("status") ?: p.stringOrNull("state") ?: "ESTIMATED").uppercase()
-                val mappedStatus = when (stateRaw) {
-                    "RECEIVED", "RECEBIDO", "PAID", "SETTLED" -> ReimbursementStatus.RECEIVED
-                    "REQUESTED", "SOLICITADO" -> ReimbursementStatus.REQUESTED
-                    else -> ReimbursementStatus.PENDING_DUE // ESTIMATED / DUE
+                val stateRaw = rawStatus ?: "ESTIMATED"
+                if ((explicitReceivedCents ?: 0L) < 0L) {
+                    return rejectedItem(record, "Valor recebido negativo inválido em toll_reimbursement_history.")
                 }
+                if (stateRaw in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
+                    (explicitReceivedCents ?: 0L) <= 0L
+                ) {
+                    return rejectedItem(record, "Reembolso parcial de pedágio exige valor recebido maior que zero.")
+                }
+
+                val receivedCents = when {
+                    explicitReceivedCents != null -> explicitReceivedCents
+                    stateRaw in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED", "REIMBURSED") -> amountCents
+                    else -> 0L
+                }
+                val requestedCents = when {
+                    stateRaw in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountCents, receivedCents)
+                    receivedCents > 0L -> maxOf(amountCents, receivedCents)
+                    else -> 0L
+                }
+                val mappedStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                    amountDueCents = amountCents,
+                    amountRequestedCents = requestedCents,
+                    amountReceivedCents = receivedCents
+                )
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
                 val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val relatedEventUuid = p.stringOrNull("tollEntryUuid") ?: p.stringOrNull("tripEntryUuid")
-                val localEventId = relatedEventUuid?.let { existingMappings[it]?.localEntityId ?: it } ?: record.syncUuid
+                val relatedEventUuid = relatedTollUuid ?: relatedTripUuid
+                val localEventId = relatedEventUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" } ?: record.syncUuid
 
                 val reimbId = prior?.localEntityId ?: "reimb_adx_${record.syncUuid}"
                 val existingReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
 
-                // Rule 4.7: ONLY confirmed RECEIVED generates a single linked cash-flow income TransactionEntity!
-                val linkedIncomeTx: TransactionEntity? = if (mappedStatus == ReimbursementStatus.RECEIVED && amountCents > 0L) {
-                    val txId = existingReimb?.linkedCashFlowTransactionId
-                        ?: prior?.secondaryLocalId
-                        ?: "tx_reimb_${record.syncUuid}"
-                    TransactionEntity(
-                        id = txId,
-                        title = p.stringOrNull("description") ?: "Reembolso Recebido AUTOVEX",
-                        notes = "Reembolso confirmado ADX • UUID ${record.syncUuid}",
-                        type = TransactionType.INCOME,
-                        status = TransactionStatus.SETTLED,
-                        plannedAmountCents = amountCents,
-                        effectiveAmountCents = amountCents,
-                        competencyDateMillis = eventDateMillis,
-                        dueDateMillis = eventDateMillis,
-                        settlementDateMillis = p.longOrNull("receivedAtMillis") ?: eventDateMillis,
-                        categoryId = CAT_INC_REIMB,
-                        accountId = targetAccountId,
-                        vehicleId = vehicleId,
-                        reimbursementId = reimbId,
-                        externalSource = ExternalSourceSystem.AUTOVEX_ADX,
-                        externalRecordId = "${record.syncUuid}:cashflow",
-                        syncState = SyncState.SYNCED,
-                        syncVersion = record.recordVersion.toInt(),
-                        updatedAtMillis = now
-                    )
-                } else null
+                // Rule 4.7: ONLY confirmed RECEIVED / PARTIALLY_RECEIVED (> 0) generates a single linked cash-flow income TransactionEntity!
+                val txId = existingReimb?.linkedCashFlowTransactionId
+                    ?: prior?.secondaryLocalId
+                    ?: "tx_reimb_${record.syncUuid}"
+                val existingLinkedTx = existingTransactions[txId] ?: transactionDao.getById(txId)
+                val linkedIncomeTx: TransactionEntity? = when {
+                    receivedCents > 0L -> {
+                        val effectiveReceiveDate = explicitReceivedDate ?: eventDateMillis
+                        val txStatus = if (receivedCents >= amountCents && amountCents > 0L) {
+                            TransactionStatus.SETTLED
+                        } else {
+                            TransactionStatus.PARTIALLY_SETTLED
+                        }
+                        TransactionEntity(
+                            id = txId,
+                            title = p.stringOrNull("description") ?: "Reembolso Recebido AUTOVEX",
+                            notes = "Reembolso confirmado ADX • UUID ${record.syncUuid}",
+                            type = TransactionType.INCOME,
+                            status = txStatus,
+                            plannedAmountCents = maxOf(amountCents, receivedCents),
+                            effectiveAmountCents = receivedCents,
+                            competencyDateMillis = effectiveReceiveDate,
+                            dueDateMillis = effectiveReceiveDate,
+                            settlementDateMillis = effectiveReceiveDate,
+                            categoryId = CAT_INC_REIMB,
+                            accountId = targetAccountId,
+                            vehicleId = vehicleId,
+                            reimbursementId = reimbId,
+                            externalSource = ExternalSourceSystem.AUTOVEX_ADX,
+                            externalRecordId = "${record.syncUuid}:cashflow",
+                            syncState = SyncState.SYNCED,
+                            syncVersion = record.recordVersion.toInt(),
+                            updatedAtMillis = now
+                        )
+                    }
+                    existingLinkedTx != null && existingLinkedTx.status != TransactionStatus.CANCELLED -> {
+                        existingLinkedTx.copy(
+                            status = TransactionStatus.CANCELLED,
+                            effectiveAmountCents = 0L,
+                            updatedAtMillis = now
+                        )
+                    }
+                    else -> null
+                }
 
+                val activeLinkedTxId = if (receivedCents > 0L) linkedIncomeTx?.id else null
                 val reimbursement = ReimbursementEntity(
                     id = reimbId,
                     vehicleId = vehicleId,
                     vehicleEventId = localEventId,
                     description = p.stringOrNull("description") ?: "Reembolso Pedágio/Viagem ADX",
                     distanceKm = p.decimalOrNull("distanceKm")?.toDouble() ?: 0.0,
-                    ratePerKmCents = AdxCanonicalJson.parseMoneyToCents(p, listOf("ratePerKmCents"), listOf("ratePerKm")) ?: 0L,
+                    ratePerKmCents = AdxCanonicalJson.parseMoneyToCents(p, listOf("ratePerKmCents", "rate_per_km_cents"), listOf("ratePerKm", "rate_per_km")) ?: 0L,
                     amountDueCents = amountCents,
-                    amountRequestedCents = if (mappedStatus == ReimbursementStatus.REQUESTED || mappedStatus == ReimbursementStatus.RECEIVED) amountCents else 0L,
-                    amountReceivedCents = if (mappedStatus == ReimbursementStatus.RECEIVED) amountCents else 0L,
+                    amountRequestedCents = requestedCents,
+                    amountReceivedCents = receivedCents,
                     status = mappedStatus,
-                    linkedCashFlowTransactionId = linkedIncomeTx?.id ?: existingReimb?.linkedCashFlowTransactionId,
+                    linkedCashFlowTransactionId = activeLinkedTxId,
+                    createdAtMillis = existingReimb?.createdAtMillis ?: now,
                     updatedAtMillis = now
                 )
-                val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id)
+                val mapping = buildMapping("reimbursements", reimbursement.id, activeLinkedTxId)
                 commitAtomic(dryRun) {
                     linkedIncomeTx?.let { transactionDao.upsert(it) }
                     reimbursementDao.upsert(reimbursement)
@@ -2070,6 +2798,7 @@ class AdxReceiverEngine(
                 existingMappings[record.syncUuid] = mapping
                 val detail = when (mappedStatus) {
                     ReimbursementStatus.RECEIVED -> "Reembolso RECEBIDO confirmado com entrada financeira única vinculada."
+                    ReimbursementStatus.PARTIALLY_RECEIVED -> "Reembolso PARCIAL confirmado (${receivedCents}c de ${amountCents}c) com entrada financeira única."
                     ReimbursementStatus.REQUESTED -> "Reembolso SOLICITADO registrado (sem entrada efetiva até recebimento)."
                     else -> "Reembolso ESTIMADO/DEVIDO registrado (sem entrada efetiva)."
                 }
@@ -2224,8 +2953,95 @@ class AdxReceiverEngine(
     }
 
     private fun isWorkTrip(p: AdxJsonValue.Obj): Boolean {
-        val modeRaw = (p.stringOrNull("tripMode") ?: p.stringOrNull("trip_mode") ?: p.stringOrNull("mode") ?: "").uppercase()
+        val modeRaw = (
+            p.stringOrNull("tripMode")
+                ?: p.stringOrNull("trip_mode")
+                ?: p.stringOrNull("purpose")
+                ?: p.stringOrNull("mode")
+                ?: ""
+            ).uppercase()
         return modeRaw in setOf("WORK", "TRABALHO", "BUSINESS", "CORPORATE")
+    }
+
+    private fun extractTripDistanceKm(p: AdxJsonValue.Obj): Double? {
+        p.decimalOrNull("distanceKm")?.let { return it.toDouble() }
+        p.decimalOrNull("distance_km")?.let { return it.toDouble() }
+        val startOdo = p.decimalOrNull("startOdometer") ?: p.decimalOrNull("start_odometer")
+        val endOdo = p.decimalOrNull("endOdometer") ?: p.decimalOrNull("end_odometer")
+        if (startOdo != null && endOdo != null) {
+            return (endOdo.subtract(startOdo)).toDouble()
+        }
+        return null
+    }
+
+    private fun resolveCostTripMode(
+        record: AdxEntityRecordV1,
+        costLinkedTripsMap: Map<String, List<String>>,
+        auditToTollMap: Map<String, String>,
+        incomingByUuid: Map<String, AdxEntityRecordV1>,
+        existingMappings: Map<String, AdxEntityMappingEntity>,
+        existingVehicleEvents: Map<String, VehicleEventEntity>
+    ): Pair<TripMode, String> {
+        val p = record.payload
+        val rawPurpose = p.stringOrNull("tripMode")
+            ?: p.stringOrNull("trip_mode")
+            ?: p.stringOrNull("purpose")
+            ?: p.stringOrNull("mode")
+            ?: p.stringOrNull("classification")
+
+        if (rawPurpose != null && rawPurpose.isNotBlank()) {
+            when (rawPurpose.trim().uppercase()) {
+                "WORK", "TRABALHO", "BUSINESS", "CORPORATE" -> return TripMode.WORK to "EXPLICIT_WORK_FLAG"
+                "PERSONAL", "PESSOAL", "PRIVATE", "PARTICULAR" -> return TripMode.PERSONAL to "EXPLICIT_PERSONAL_FLAG"
+                else -> return TripMode.PERSONAL to "AMBIGUOUS_PURPOSE_CONSERVATIVE_PERSONAL:$rawPurpose"
+            }
+        }
+
+        val explicitBoolWork = p.boolOrNull("isReimbursable")
+            ?: p.boolOrNull("is_reimbursable")
+            ?: p.boolOrNull("workRelated")
+            ?: p.boolOrNull("work_related")
+
+        val payloadTripUuids = listOfNotNull(
+            p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() },
+            p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() },
+            p.stringOrNull("linkedTripUuid")?.takeIf { it.isNotBlank() },
+            p.stringOrNull("linked_trip_uuid")?.takeIf { it.isNotBlank() }
+        )
+        val allTripUuids = (payloadTripUuids + costLinkedTripsMap[record.syncUuid].orEmpty()).distinct()
+        if (allTripUuids.isNotEmpty()) {
+            val resolvedModes = allTripUuids.mapNotNull { tripUuid ->
+                incomingByUuid[tripUuid]?.payload?.let { tp ->
+                    if (isWorkTrip(tp)) TripMode.WORK else TripMode.PERSONAL
+                } ?: existingVehicleEvents[existingMappings[tripUuid]?.localEntityId ?: "ev_adx_$tripUuid"]?.tripMode
+            }.distinct()
+            if (resolvedModes.size > 1) {
+                return TripMode.PERSONAL to "AMBIGUOUS_MULTI_TRIP_CONSERVATIVE_PERSONAL"
+            }
+            if (resolvedModes.size == 1) {
+                return if (resolvedModes.first() == TripMode.WORK) {
+                    if (explicitBoolWork == false) {
+                        TripMode.PERSONAL to "EXPLICIT_IS_REIMBURSABLE_FALSE_OVERRIDE"
+                    } else {
+                        TripMode.WORK to "LINKED_WORK_TRIP"
+                    }
+                } else {
+                    TripMode.PERSONAL to "LINKED_PERSONAL_TRIP"
+                }
+            }
+        }
+
+        if (explicitBoolWork == true) return TripMode.WORK to "EXPLICIT_IS_REIMBURSABLE_TRUE"
+        if (explicitBoolWork == false) return TripMode.PERSONAL to "EXPLICIT_IS_REIMBURSABLE_FALSE"
+
+        if (record.entityType == "toll_entries") {
+            val isReimbursed = p.boolOrNull("isReimbursed") ?: p.boolOrNull("is_reimbursed")
+            if (isReimbursed == true || record.syncUuid in auditToTollMap.values) {
+                return TripMode.WORK to "AUDITED_OR_REIMBURSED_TOLL"
+            }
+        }
+
+        return TripMode.PERSONAL to "NO_WORK_EVIDENCE_CONSERVATIVE_PERSONAL"
     }
 
     private fun validateForeignUuidReferences(
@@ -2242,8 +3058,15 @@ class AdxReceiverEngine(
             "linkedFinancialEntryUuid", "linked_financial_entry_uuid",
             "financialEntryUuid", "financial_entry_uuid",
             "linkedTransactionUuid", "linked_transaction_uuid",
-            "mirrorOfUuid", "sourceEntityUuid",
-            "linkedFuelUuid", "linkedMaintenanceUuid", "linkedTollUuid", "linkedTripUuid"
+            "mirrorOfUuid", "mirror_of_uuid",
+            "sourceEntityUuid", "source_entity_uuid",
+            "linkedEntityUuid", "linked_entity_uuid",
+            "linkedRecordUuid", "linked_record_uuid",
+            "mirrorsEntityUuid", "mirrors_entity_uuid",
+            "linkedFuelUuid", "linked_fuel_uuid", "fuelEntryUuid", "fuel_entry_uuid", "mirrorsFuelUuid", "mirrors_fuel_uuid",
+            "linkedMaintenanceUuid", "linked_maintenance_uuid", "maintenanceEntryUuid", "maintenance_entry_uuid", "mirrorsMaintenanceUuid", "mirrors_maintenance_uuid",
+            "linkedTollUuid", "linked_toll_uuid", "mirrorsTollUuid", "mirrors_toll_uuid",
+            "linkedTripUuid", "linked_trip_uuid", "mirrorsTripUuid", "mirrors_trip_uuid"
         )
         for (key in refKeys) {
             val raw = p.stringOrNull(key) ?: continue
@@ -2258,6 +3081,44 @@ class AdxReceiverEngine(
             }
             if (isRequiredParent && raw !in knownUuids) {
                 return "Referência pai ausente: '$key'='$raw' não existe no pacote nem no mapeamento local."
+            }
+        }
+        if (record.entityType == "revenue_payments") {
+            val arrayKeys = listOf(
+                "revenueEntryUuids", "revenue_entry_uuids",
+                "settledRevenueUuids", "settled_revenue_uuids",
+                "targetRevenueUuids", "target_revenue_uuids"
+            )
+            for (arrKey in arrayKeys) {
+                val arr = p.arrOrNull(arrKey) ?: continue
+                for (item in arr.items) {
+                    val raw = (item as? AdxJsonValue.Str)?.value
+                        ?: return "Referência em '$arrKey' deve ser UUID string."
+                    if (!AdxCanonicalJson.isValidSyncUuid(raw)) {
+                        return "Referência '$arrKey' contém UUID inválido: '$raw' (RFC 4122 minúsculo obrigatório)."
+                    }
+                    if (raw !in knownUuids) {
+                        return "Referência pai ausente em '$arrKey': '$raw' não existe no pacote nem no mapeamento local."
+                    }
+                }
+            }
+            val allocArr = p.arrOrNull("allocations")
+                ?: p.arrOrNull("paymentAllocations")
+                ?: p.arrOrNull("payment_allocations")
+            if (allocArr != null) {
+                for (item in allocArr.items) {
+                    val obj = item as? AdxJsonValue.Obj
+                        ?: return "Item em 'allocations' deve ser objeto JSON."
+                    val raw = obj.stringOrNull("revenueEntryUuid")
+                        ?: obj.stringOrNull("revenue_entry_uuid")
+                        ?: return "Item em 'allocations' sem 'revenueEntryUuid'."
+                    if (!AdxCanonicalJson.isValidSyncUuid(raw)) {
+                        return "Alocação contém UUID inválido: '$raw' (RFC 4122 minúsculo obrigatório)."
+                    }
+                    if (raw !in knownUuids) {
+                        return "Referência pai ausente em 'allocations': '$raw' não existe no pacote nem no mapeamento local."
+                    }
+                }
             }
         }
         if (record.entityType == "trip_entries") {
@@ -2287,14 +3148,29 @@ class AdxReceiverEngine(
             ?: p.objOrNull("reimbursement")
 
     private fun extractReceivedAtMillis(root: AdxJsonValue.Obj, nested: AdxJsonValue.Obj?): Long? =
-        nested?.longOrNull("receivedAtMillis")
-            ?: nested?.longOrNull("received_at_millis")
-            ?: nested?.longOrNull("receivedDateMillis")
-            ?: nested?.longOrNull("received_date_millis")
-            ?: root.longOrNull("receivedAtMillis")
+        nested?.let {
+            it.longOrNull("receivedAtMillis")
+                ?: it.longOrNull("received_at_millis")
+                ?: it.longOrNull("receivedDateMillis")
+                ?: it.longOrNull("received_date_millis")
+                ?: it.longOrNull("paidAtMillis")
+                ?: it.longOrNull("paid_at_millis")
+                ?: it.longOrNull("settlementDateMillis")
+                ?: it.longOrNull("settlement_date_millis")
+        } ?: root.longOrNull("receivedAtMillis")
             ?: root.longOrNull("received_at_millis")
             ?: root.longOrNull("receivedDateMillis")
             ?: root.longOrNull("received_date_millis")
+            ?: root.longOrNull("paidAtMillis")
+            ?: root.longOrNull("paid_at_millis")
+            ?: root.longOrNull("settlementDateMillis")
+            ?: root.longOrNull("settlement_date_millis")
+
+    private fun extractDueDateMillisOrNull(p: AdxJsonValue.Obj): Long? =
+        p.longOrNull("dueDateMillis")
+            ?: p.longOrNull("due_date_millis")
+            ?: p.longOrNull("dueDate")
+            ?: p.longOrNull("due_date")
 
     private fun extractLinkedFinancialEntryUuid(root: AdxJsonValue.Obj, nested: AdxJsonValue.Obj?): String? =
         nested?.stringOrNull("linkedFinancialEntryUuid")
@@ -2453,12 +3329,14 @@ class AdxReceiverEngine(
         originalPayload: AdxJsonValue.Obj,
         snapshot: AdxKmReimbursementPayloadV1,
         localReimbursementId: String?,
-        localCashFlowTransactionId: String?
+        localCashFlowTransactionId: String?,
+        rateSource: String
     ): String {
         val snapMap = linkedMapOf<String, AdxJsonValue>(
             "trip_sync_uuid" to AdxJsonValue.Str(snapshot.tripSyncUuid),
             "reimbursable_distance_km" to AdxJsonValue.Num(snapshot.reimbursableDistanceKm.toString()),
             "applied_rate_per_km_cents" to AdxJsonValue.Num(snapshot.appliedRatePerKmCents.toString()),
+            "rate_source" to AdxJsonValue.Str(rateSource),
             "estimated_amount_cents" to AdxJsonValue.Num(snapshot.estimatedAmountCents.toString()),
             "amount_due_cents" to AdxJsonValue.Num(snapshot.amountDueCents.toString()),
             "reimbursement_status" to AdxJsonValue.Str(snapshot.rawStatus ?: "PENDING_DUE"),
@@ -2474,7 +3352,169 @@ class AdxReceiverEngine(
 
         val merged = LinkedHashMap<String, AdxJsonValue>(originalPayload.entries)
         merged["_vexfin_km_reimbursement_snapshot"] = AdxJsonValue.Obj(snapMap)
+        merged["_vexfin_rate_source"] = AdxJsonValue.Str(rateSource)
         return AdxCanonicalJson.canonicalize(AdxJsonValue.Obj(merged))
+    }
+
+    private fun mergeMetadataFields(baseJson: String, extras: Map<String, AdxJsonValue>): String {
+        val baseObj = try {
+            if (baseJson.isBlank()) AdxJsonValue.Obj(emptyMap()) else AdxCanonicalJson.parseObject(baseJson)
+        } catch (_: Exception) {
+            AdxJsonValue.Obj(emptyMap())
+        }
+        val merged = LinkedHashMap<String, AdxJsonValue>(baseObj.entries)
+        merged.putAll(extras)
+        return AdxCanonicalJson.canonicalize(AdxJsonValue.Obj(merged))
+    }
+
+    private fun extractRateSourceFromMeta(metaJson: String?): String? {
+        if (metaJson.isNullOrBlank()) return null
+        return try {
+            val obj = AdxCanonicalJson.parseObject(metaJson)
+            obj.stringOrNull("_vexfin_rate_source")
+                ?: obj.objOrNull("_vexfin_km_reimbursement_snapshot")?.stringOrNull("rate_source")
+                ?: if (obj.objOrNull("_vexfin_km_reimbursement_snapshot")?.stringOrNull("km_rate_config_uuid") != null) {
+                    RATE_SOURCE_KM_CONFIG
+                } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractLongFromMeta(metaJson: String?, key: String): Long? {
+        if (metaJson.isNullOrBlank()) return null
+        return try {
+            AdxCanonicalJson.parseObject(metaJson).longOrNull(key)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractStringArrayFromMeta(metaJson: String?, key: String): List<String> {
+        if (metaJson.isNullOrBlank()) return emptyList()
+        return try {
+            AdxCanonicalJson.parseObject(metaJson).arrOrNull(key)?.items
+                ?.mapNotNull { (it as? AdxJsonValue.Str)?.value }
+                .orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun extractPaymentContributionsFromMeta(metaJson: String?): Map<String, Long> {
+        if (metaJson.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = AdxCanonicalJson.parseObject(metaJson).objOrNull("_vexfin_payment_contributions")
+                ?: return emptyMap()
+            obj.entries.mapNotNull { (k, v) ->
+                val cents = when (v) {
+                    is AdxJsonValue.Num -> v.raw.toLongOrNull()
+                    is AdxJsonValue.Str -> v.value.toLongOrNull()
+                    else -> null
+                }
+                if (cents != null && cents > 0L) k to cents else null
+            }.toMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun encodePaymentContributions(contribs: Map<String, Long>): AdxJsonValue.Obj =
+        AdxJsonValue.Obj(contribs.mapValues { (_, v) -> AdxJsonValue.Num(v.toString()) })
+
+    private data class ExplicitAllocParseResult(
+        val allocations: Map<String, Long>?,
+        val errorMessage: String?
+    )
+
+    private fun extractExplicitPaymentAllocations(p: AdxJsonValue.Obj): ExplicitAllocParseResult {
+        val arr = p.arrOrNull("allocations")
+            ?: p.arrOrNull("paymentAllocations")
+            ?: p.arrOrNull("payment_allocations")
+            ?: return ExplicitAllocParseResult(null, null)
+        val out = linkedMapOf<String, Long>()
+        for (item in arr.items) {
+            val obj = item as? AdxJsonValue.Obj
+                ?: return ExplicitAllocParseResult(null, "Alocação inválida em revenue_payments.")
+            val revUuid = obj.stringOrNull("revenueEntryUuid")
+                ?: obj.stringOrNull("revenue_entry_uuid")
+                ?: return ExplicitAllocParseResult(null, "Alocação sem revenueEntryUuid em revenue_payments.")
+            val allocCents = AdxCanonicalJson.parseMoneyToCents(
+                obj,
+                centsKeys = listOf("amountCents", "amount_cents", "allocatedAmountCents", "allocated_amount_cents"),
+                decimalKeys = listOf("amountBrl", "amount_brl", "amount", "allocatedAmount", "allocated_amount")
+            ) ?: return ExplicitAllocParseResult(null, "Alocação sem valor monetário válido para '$revUuid'.")
+            if (allocCents <= 0L) {
+                return ExplicitAllocParseResult(null, "Alocação para '$revUuid' deve ser maior que zero.")
+            }
+            out[revUuid] = (out[revUuid] ?: 0L) + allocCents
+        }
+        return if (out.isEmpty()) ExplicitAllocParseResult(null, "Lista 'allocations' vazia em revenue_payments.")
+        else ExplicitAllocParseResult(out, null)
+    }
+
+    private fun collectPaymentTargetRevenueUuids(
+        p: AdxJsonValue.Obj,
+        linkedRevs: List<String>?
+    ): List<String> {
+        val list = mutableListOf<String>()
+        linkedRevs?.forEach { if (it.isNotBlank()) list.add(it) }
+        (p.stringOrNull("revenueEntryUuid") ?: p.stringOrNull("revenue_entry_uuid"))
+            ?.takeIf { it.isNotBlank() }
+            ?.let { list.add(it) }
+        val arrayKeys = listOf(
+            "revenueEntryUuids", "revenue_entry_uuids",
+            "settledRevenueUuids", "settled_revenue_uuids",
+            "targetRevenueUuids", "target_revenue_uuids"
+        )
+        for (key in arrayKeys) {
+            p.arrOrNull(key)?.items?.forEach { item ->
+                (item as? AdxJsonValue.Str)?.value?.takeIf { it.isNotBlank() }?.let { list.add(it) }
+            }
+        }
+        val allocArr = p.arrOrNull("allocations")
+            ?: p.arrOrNull("paymentAllocations")
+            ?: p.arrOrNull("payment_allocations")
+        allocArr?.items?.forEach { item ->
+            val obj = item as? AdxJsonValue.Obj ?: return@forEach
+            (obj.stringOrNull("revenueEntryUuid") ?: obj.stringOrNull("revenue_entry_uuid"))
+                ?.takeIf { it.isNotBlank() }
+                ?.let { list.add(it) }
+        }
+        return list.distinct()
+    }
+
+    private fun extractPriorPaymentAllocations(
+        priorMetaJson: String?,
+        currentTargetUuids: List<String>
+    ): Map<String, Long> {
+        if (priorMetaJson.isNullOrBlank()) return emptyMap()
+        return try {
+            val oldObj = AdxCanonicalJson.parseObject(priorMetaJson)
+            val storedAllocs = oldObj.objOrNull("_vexfin_payment_allocations")
+            if (storedAllocs != null) {
+                storedAllocs.entries.mapNotNull { (k, v) ->
+                    val cents = when (v) {
+                        is AdxJsonValue.Num -> v.raw.toLongOrNull()
+                        is AdxJsonValue.Str -> v.value.toLongOrNull()
+                        else -> null
+                    }
+                    if (cents != null && cents > 0L) k to cents else null
+                }.toMap()
+            } else {
+                val oldSingleAmount = AdxCanonicalJson.parseMoneyToCents(
+                    oldObj,
+                    centsKeys = listOf("amountCents", "amount_cents", "paidAmountCents", "paid_amount_cents"),
+                    decimalKeys = listOf("amountBrl", "amount_brl", "paidAmountBrl", "paid_amount_brl", "paidAmount", "paid_amount", "amount")
+                ) ?: 0L
+                val oldTarget = oldObj.stringOrNull("revenueEntryUuid")
+                    ?: oldObj.stringOrNull("revenue_entry_uuid")
+                    ?: currentTargetUuids.singleOrNull()
+                if (oldSingleAmount > 0L && oldTarget != null) mapOf(oldTarget to oldSingleAmount) else emptyMap()
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     private fun resolveLocalVehicleId(
@@ -2501,20 +3541,41 @@ class AdxReceiverEngine(
             ?: p.longOrNull("paid_at_millis")
             ?: p.longOrNull("receivedAtMillis")
             ?: p.longOrNull("received_at_millis")
+            ?: p.longOrNull("settlementDateMillis")
+            ?: p.longOrNull("settlement_date_millis")
+            ?: p.longOrNull("timestamp")
+            ?: p.longOrNull("passageTimestamp")
+            ?: p.longOrNull("passage_timestamp")
+            ?: p.longOrNull("startTimestamp")
+            ?: p.longOrNull("start_timestamp")
+            ?: p.longOrNull("referenceDate")
+            ?: p.longOrNull("reference_date")
+            ?: p.longOrNull("changedAt")
+            ?: p.longOrNull("changed_at")
+            ?: p.longOrNull("createdAt")
+            ?: p.longOrNull("created_at")
             ?: p.longOrNull("dueDateMillis")
             ?: p.longOrNull("due_date_millis")
+            ?: p.longOrNull("dueDate")
+            ?: p.longOrNull("due_date")
             ?: fallback
 
     private fun parseStatus(p: AdxJsonValue.Obj, defaultStatus: TransactionStatus): TransactionStatus {
-        val raw = (p.stringOrNull("status") ?: return defaultStatus).uppercase()
-        return when (raw) {
-            "SETTLED", "PAID", "RECEIVED", "PAGO", "RECEBIDO", "LIQUIDADO" -> TransactionStatus.SETTLED
-            "PARTIALLY_SETTLED", "PARTIAL", "PARCIAL" -> TransactionStatus.PARTIALLY_SETTLED
-            "DUE", "OVERDUE", "VENCIDO", "A_VENCER" -> TransactionStatus.DUE
-            "PLANNED", "PENDING", "PREVISTO" -> TransactionStatus.PLANNED
-            "CANCELLED", "CANCELED", "CANCELADO" -> TransactionStatus.CANCELLED
-            else -> defaultStatus
+        val raw = (p.stringOrNull("status") ?: p.stringOrNull("state"))?.uppercase()
+        if (raw != null) {
+            return when (raw) {
+                "SETTLED", "PAID", "RECEIVED", "PAGO", "RECEBIDO", "LIQUIDADO" -> TransactionStatus.SETTLED
+                "PARTIALLY_SETTLED", "PARTIAL", "PARCIAL", "PARTIALLY_PAID" -> TransactionStatus.PARTIALLY_SETTLED
+                "DUE", "OVERDUE", "VENCIDO", "A_VENCER" -> TransactionStatus.DUE
+                "PLANNED", "PENDING", "PENDING_DUE", "PENDENTE", "PREVISTO", "OPEN" -> TransactionStatus.PLANNED
+                "CANCELLED", "CANCELED", "CANCELADO" -> TransactionStatus.CANCELLED
+                else -> defaultStatus
+            }
         }
+        val isPaid = p.boolOrNull("isPaid") ?: p.boolOrNull("is_paid")
+        if (isPaid == false) return TransactionStatus.DUE
+        if (isPaid == true) return TransactionStatus.SETTLED
+        return defaultStatus
     }
 
     private suspend fun commitAtomic(dryRun: Boolean, block: suspend () -> Unit) {

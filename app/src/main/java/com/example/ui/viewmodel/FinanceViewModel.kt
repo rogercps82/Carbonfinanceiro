@@ -28,6 +28,7 @@ import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.TripMode
 import com.example.domain.model.VehicleCostType
+import com.example.domain.rules.AdvancedReportsCalculator
 import com.example.domain.rules.FinancialRulesEngine
 import com.example.data.local.AdxConflictEntity
 import com.example.data.local.AdxPackageHistoryEntity
@@ -158,11 +159,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             reimbursements = core.reimbursements,
             filter = controls.filter
         )
-        val advancedReport = FinancialRulesEngine.computeAdvancedReport(
+        val advancedReport = AdvancedReportsCalculator.compute(
             accounts = core.accounts,
             categories = core.categories,
             transactions = core.transactions,
-            filter = controls.reportFilter
+            filter = controls.reportFilter,
+            vehicleEvents = core.vehicleEvents,
+            reimbursements = core.reimbursements,
+            weeklyReimbursementCycles = summary.weeklyReimbursementCycles
         )
         val analysis = FinancialRulesEngine.computeFinancialHealthAnalysis(
             summary = summary,

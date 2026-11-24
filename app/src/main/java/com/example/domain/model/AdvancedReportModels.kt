@@ -197,6 +197,63 @@ data class HistoricalIndicatorsReport(
     val recurringTrend: TrendDirection = TrendDirection.INSUFFICIENT_DATA
 )
 
+enum class ReimbursementKind(val labelPt: String) {
+    KM("KM"),
+    TOLL("Pedágio")
+}
+
+data class VehicleModeBreakdown(
+    val workCents: Long = 0L,
+    val personalCents: Long = 0L,
+    val fuelCents: Long = 0L,
+    val maintenanceCents: Long = 0L,
+    val tollCents: Long = 0L,
+    val tripAndOperationalCents: Long = 0L,
+    val workCount: Int = 0,
+    val personalCount: Int = 0,
+    val totalDistanceKm: Double = 0.0,
+    val eventCount: Int = 0
+)
+
+data class ReimbursementReportRow(
+    val id: String,
+    val kind: ReimbursementKind,
+    val description: String,
+    val status: ReimbursementStatus,
+    val competencyDateMillis: Long,
+    val requestDateMillis: Long? = null,
+    val receiptDateMillis: Long? = null,
+    val expectedPaymentDateMillis: Long = competencyDateMillis,
+    val amountDueCents: Long = 0L,
+    val amountRequestedCents: Long = 0L,
+    val amountReceivedCents: Long = 0L,
+    val amountPendingCents: Long = 0L,
+    val distanceKm: Double = 0.0,
+    val ratePerKmCents: Long = 0L,
+    val tollSource: String? = null
+)
+
+data class VehicleReconciliationReport(
+    val vehicleBreakdown: VehicleModeBreakdown = VehicleModeBreakdown(),
+    val totalDueCents: Long = 0L,
+    val pendingUnrequestedCents: Long = 0L,
+    val requestedCents: Long = 0L,
+    val partiallyReceivedDueCents: Long = 0L,
+    val partiallyReceivedPaidCents: Long = 0L,
+    val partiallyReceivedPendingCents: Long = 0L,
+    val effectivelyReceivedCents: Long = 0L,
+    val netPendingCents: Long = 0L,
+    val kmPendingCents: Long = 0L,
+    val tollPendingCents: Long = 0L,
+    val kmReceivedCents: Long = 0L,
+    val tollReceivedCents: Long = 0L,
+    val operationalReceivableCents: Long = 0L,
+    val allOpenReimbursementsPendingCents: Long = 0L,
+    val totalAccountsReceivableCents: Long = 0L,
+    val items: List<ReimbursementReportRow> = emptyList(),
+    val weeklyCycles: List<WeeklyReimbursementCycle> = emptyList()
+)
+
 data class AdvancedFinancialReport(
     val filter: AdvancedReportFilter = AdvancedReportFilter(),
     val dre: DreReport = DreReport(),
@@ -207,5 +264,6 @@ data class AdvancedFinancialReport(
     val projectedCashFlow: ProjectedCashFlowReport = ProjectedCashFlowReport(),
     val recurringExpenses: RecurringExpensesReport = RecurringExpensesReport(),
     val topExpenses: TopExpensesReport = TopExpensesReport(),
-    val historicalIndicators: HistoricalIndicatorsReport = HistoricalIndicatorsReport()
+    val historicalIndicators: HistoricalIndicatorsReport = HistoricalIndicatorsReport(),
+    val vehicleReconciliation: VehicleReconciliationReport = VehicleReconciliationReport()
 )

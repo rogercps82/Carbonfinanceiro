@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Insights
@@ -56,7 +57,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.PeriodFilterType
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionType
+import com.example.domain.model.WeeklyReimbursementCycle
 import com.example.ui.components.AnimatedEngravedCurrency
 import com.example.ui.components.CashFlowTimelineChart3D
 import com.example.ui.components.CategoryDonutChart3D
@@ -460,8 +463,12 @@ fun DashboardScreen(
                     KpiSteelTile(
                         title = "A RECEBER",
                         amountCents = summary.accountsReceivableCents,
-                        subtitleLabel = "Pendentes",
-                        subtitleValue = null,
+                        subtitleLabel = if (summary.operationalReceivableCents > 0L) "Reemb.+Oper." else "Reemb. líq.",
+                        subtitleValue = if (summary.reimbursementInflowsEffectiveCents > 0L) {
+                            "Rec. ${CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents)}"
+                        } else {
+                            null
+                        },
                         icon = Icons.AutoMirrored.Filled.ReceiptLong,
                         accent = SteelAccent.EMERALD,
                         tone = if (summary.accountsReceivableCents > 0L) FinancialTone.POSITIVE else FinancialTone.NEUTRAL,
@@ -597,8 +604,57 @@ fun DashboardScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    // Custos Veiculares separados por modo WORK vs PERSONAL
                     DebossedWellBox(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_vehicle_modes_well"),
+                        cornerRadius = 13.dp,
+                        accent = SteelAccent.CYAN,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        EngravedLabel(
+                            text = "VEÍCULOS NO PERÍODO (WORK VS PERSONAL)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.telemetryCyan
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        JustifiedKeyValueRow(
+                            label = "Trabalho (WORK)",
+                            value = CurrencyFormatter.formatCents(summary.workVehicleCostsCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.WARNING
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        JustifiedKeyValueRow(
+                            label = "Pessoal (PERSONAL)",
+                            value = CurrencyFormatter.formatCents(summary.personalVehicleCostsCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        JustifiedKeyValueRow(
+                            label = "Total operacional (${String.format("%.0f", summary.totalVehicleKm)} km)",
+                            value = CurrencyFormatter.formatCents(summary.totalVehicleCostsCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEGATIVE
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        EngravedLabel(
+                            text = "Manutenções são estritamente despesas operacionais e não geram reembolso.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            maxLines = 2
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Reembolsos e Recebíveis (separados do Saldo Disponível!)
+                    DebossedWellBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_reimbursements_well"),
                         cornerRadius = 13.dp,
                         accent = SteelAccent.AMBER,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
@@ -609,7 +665,7 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             EngravedLabel(
-                                text = "REEMBOLSOS PENDENTES (SEPARADOS)",
+                                text = "REEMBOLSOS (SEPARADOS DO CAIXA)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textMuted,
                                 modifier = Modifier.weight(1f)
@@ -628,11 +684,193 @@ fun DashboardScreen(
                             tone = FinancialTone.WARNING,
                             glowEnabled = true
                         )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        JustifiedKeyValueRow(
+                            label = "Pendente (não solicitado)",
+                            value = CurrencyFormatter.formatCents(summary.reimbursementPendingUnrequestedCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.WARNING
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        JustifiedKeyValueRow(
+                            label = "Solicitado (em aberto)",
+                            value = CurrencyFormatter.formatCents(summary.reimbursementsRequestedCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.TELEMETRY
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        JustifiedKeyValueRow(
+                            label = "Recebido efetivo (período)",
+                            value = CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.POSITIVE
+                        )
+                        if (summary.operationalReceivableCents > 0L) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            JustifiedKeyValueRow(
+                                label = "Outros recebíveis operacionais",
+                                value = CurrencyFormatter.formatCents(summary.operationalReceivableCents),
+                                valueStyle = NumericCompactStyle,
+                                valueTone = FinancialTone.NEUTRAL
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        EngravedLabel(
+                            text = "Recebimentos parciais já descontam o saldo pendente e só entram no Saldo Disponível após efetivação.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            maxLines = 2
+                        )
                     }
                 }
             }
 
+            // 11. Ciclo Semanal de Reembolsos (Seg–Dom -> Sexta seguinte)
+            if (summary.weeklyReimbursementCycles.isNotEmpty()) {
+                item {
+                    WeeklyReimbursementCyclesCard(
+                        cycles = summary.weeklyReimbursementCycles,
+                        onNavigateToVehicles = onNavigateToVehicles
+                    )
+                }
+            }
+
             item { Spacer(modifier = Modifier.height(20.dp)) }
+        }
+    }
+}
+
+@Composable
+fun WeeklyReimbursementCyclesCard(
+    cycles: List<WeeklyReimbursementCycle>,
+    onNavigateToVehicles: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalVexFinColors.current
+    var showAllCycles by remember { mutableStateOf(false) }
+    val visibleCycles = remember(cycles, showAllCycles) {
+        val sortedDesc = cycles.sortedByDescending { it.weekStartMillis }
+        if (showAllCycles) sortedDesc else sortedDesc.take(4)
+    }
+
+    MetallicSteelCard(
+        modifier = modifier.testTag("weekly_reimbursement_cycles_card"),
+        accent = SteelAccent.AMBER,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionPlateHeader(
+                title = "Ciclo Semanal de Reembolsos",
+                subtitle = "Competência Seg–Dom • Previsão na sexta seguinte",
+                icon = Icons.Default.CalendarMonth,
+                modifier = Modifier.weight(1f)
+            )
+            if (onNavigateToVehicles != null) {
+                MetallicFilterChip(
+                    label = "Detalhes",
+                    selected = false,
+                    accentColor = colors.telemetryCyan,
+                    onClick = onNavigateToVehicles
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            visibleCycles.forEach { cycle ->
+                val statusLabel = when (cycle.status) {
+                    ReimbursementStatus.PENDING_DUE -> "PENDENTE"
+                    ReimbursementStatus.REQUESTED -> "SOLICITADO"
+                    ReimbursementStatus.PARTIALLY_RECEIVED -> "PARCIAL"
+                    ReimbursementStatus.RECEIVED -> "RECEBIDO"
+                }
+                val statusTone = when (cycle.status) {
+                    ReimbursementStatus.RECEIVED -> FinancialTone.POSITIVE
+                    ReimbursementStatus.REQUESTED -> FinancialTone.TELEMETRY
+                    else -> FinancialTone.WARNING
+                }
+                val accent = if (cycle.status == ReimbursementStatus.RECEIVED) SteelAccent.EMERALD else SteelAccent.AMBER
+
+                DebossedWellBox(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    accent = accent,
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            EngravedText(
+                                text = "Semana ${cycle.weekLabel}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            EngravedLabel(
+                                text = if (cycle.isForecastOnly) {
+                                    "Sexta prevista: ${CurrencyFormatter.formatShortDate(cycle.expectedPaymentDateMillis)} (Previsão não confirmada)"
+                                } else {
+                                    "Sexta referência: ${CurrencyFormatter.formatShortDate(cycle.expectedPaymentDateMillis)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 2
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        EngravedText(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            tone = statusTone
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    JustifiedKeyValueRow(
+                        label = "KM a receber / Previsto",
+                        value = "${CurrencyFormatter.formatCents(cycle.kmPendingCents)} / ${CurrencyFormatter.formatCents(cycle.kmDueCents)}",
+                        valueStyle = NumericCompactStyle,
+                        valueTone = if (cycle.kmPendingCents > 0L) FinancialTone.WARNING else FinancialTone.NEUTRAL
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    JustifiedKeyValueRow(
+                        label = "Pedágios a receber / Previsto",
+                        value = "${CurrencyFormatter.formatCents(cycle.tollPendingCents)} / ${CurrencyFormatter.formatCents(cycle.tollDueCents)}",
+                        valueStyle = NumericCompactStyle,
+                        valueTone = if (cycle.tollPendingCents > 0L) FinancialTone.WARNING else FinancialTone.NEUTRAL
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    JustifiedKeyValueRow(
+                        label = "Solicitado • Recebido",
+                        value = "${CurrencyFormatter.formatCents(cycle.totalRequestedCents)} • ${CurrencyFormatter.formatCents(cycle.totalReceivedCents)}",
+                        valueStyle = NumericCompactStyle,
+                        valueTone = FinancialTone.POSITIVE
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    JustifiedKeyValueRow(
+                        label = "Saldo pendente da semana (${cycle.itemCount} item(ns))",
+                        value = CurrencyFormatter.formatCents(cycle.totalPendingCents),
+                        valueStyle = NumericCompactStyle,
+                        valueTone = if (cycle.totalPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE,
+                        glowValue = cycle.totalPendingCents > 0L
+                    )
+                }
+            }
+        }
+
+        if (cycles.size > 4) {
+            Spacer(modifier = Modifier.height(10.dp))
+            MetallicFilterChip(
+                label = if (showAllCycles) "Mostrar recentes (4)" else "Ver todas as semanas (${cycles.size})",
+                selected = showAllCycles,
+                accentColor = colors.warningAmber,
+                onClick = { showAllCycles = !showAllCycles }
+            )
         }
     }
 }

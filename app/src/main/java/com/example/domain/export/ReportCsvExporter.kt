@@ -2,7 +2,9 @@ package com.example.domain.export
 
 import com.example.data.local.TransactionEntity
 import com.example.domain.model.ReportRegime
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionType
+import com.example.domain.model.VehicleCostType
 import com.example.domain.rules.FinancialRulesEngine
 import java.io.File
 import java.io.FileOutputStream
@@ -113,6 +115,7 @@ object ReportCsvExporter {
             CsvExportDataset.RECURRING -> writeRecurringTable(sb, context)
             CsvExportDataset.TOP_EXPENSES -> writeTopExpensesTable(sb, context)
             CsvExportDataset.HISTORICAL_INDICATORS -> writeIndicatorsTable(sb, context)
+            CsvExportDataset.REIMBURSEMENTS_VEHICLES -> writeVehicleReconciliationTable(sb, context)
         }
 
         val fileName = ExportFormatting.buildSafeFileName(
@@ -131,6 +134,13 @@ object ReportCsvExporter {
         txs: List<TransactionEntity>
     ): Int {
         val regime = context.report.filter.regime
+        val eventsByTxId = context.vehicleEvents
+            .filter { !it.linkedTransactionId.isNullOrBlank() }
+            .associateBy { it.linkedTransactionId!! }
+        val eventsByExtId = context.vehicleEvents
+            .filter { !it.externalRecordId.isNullOrBlank() }
+            .associateBy { it.externalRecordId!! }
+
         appendRow(
             sb,
             listOf(
@@ -153,7 +163,9 @@ object ReportCsvExporter {
                 "Data Liquidação",
                 "Reembolso Vinculado",
                 "Impacta DRE",
-                "Observações"
+                "Observações",
+                "Classificação (WORK/PERSONAL)",
+                "Natureza Contábil"
             )
         )
         txs.forEach { tx ->
@@ -166,6 +178,16 @@ object ReportCsvExporter {
             val destAccountName = tx.destinationAccountId?.let { context.accountMap[it]?.name ?: it }.orEmpty()
             val installmentLabel = if (tx.installmentTotal > 1) "${tx.installmentIndex}/${tx.installmentTotal}" else ""
             val impactsDre = if (tx.type == TransactionType.TRANSFER) "Não (Transferência Interna)" else "Sim"
+            val matchedEvent = eventsByTxId[tx.id] ?: tx.externalRecordId?.let { eventsByExtId[it] }
+            val classificationLabel = matchedEvent?.tripMode?.name ?: "N/A"
+            val natureLabel = when {
+                !tx.reimbursementId.isNullOrBlank() -> "REEMBOLSO_RECEBIDO"
+                tx.vehicleCostType == VehicleCostType.MAINTENANCE -> "MANUTENÇÃO (DESPESA_OPERACIONAL)"
+                tx.vehicleCostType != null -> "DESPESA_VEICULAR_${tx.vehicleCostType.name}"
+                tx.type == TransactionType.TRANSFER -> "TRANSFERÊNCIA"
+                tx.type == TransactionType.INCOME -> "RECEITA_OPERACIONAL"
+                else -> "DESPESA_OPERACIONAL"
+            }
             appendRow(
                 sb,
                 listOf(
@@ -188,7 +210,9 @@ object ReportCsvExporter {
                     ExportFormatting.formatDatePtBr(tx.settlementDateMillis),
                     tx.reimbursementId.orEmpty(),
                     impactsDre,
-                    tx.notes
+                    tx.notes,
+                    classificationLabel,
+                    natureLabel
                 )
             )
         }
@@ -520,6 +544,149 @@ object ReportCsvExporter {
             )
         }
         return ind.points.size
+    }
+
+    private fun writeVehicleReconciliationTable(sb: StringBuilder, context: ReportExportContext): Int {
+        val rec = context.report.vehicleReconciliation
+        val vb = rec.vehicleBreakdown
+        val periodLabel = context.formattedPeriodLabel()
+        val (rangeStart, rangeEnd) = context.report.filter.period.resolveRange()
+
+        // Block 1: Summary consistency block matching screen report 1:1
+        appendRow(
+            sb,
+            listOf(
+                "Período de Referência",
+                "Tipo de Registro",
+                "Classificação (WORK/PERSONAL)",
+                "Categoria / Origem",
+                "Descrição",
+                "Valor Devido",
+                "Valor Solicitado",
+                "Valor Recebido",
+                "Saldo Pendente",
+                "Data Competência / Evento",
+                "Data Solicitação",
+                "Previsão Pagamento (Sexta)",
+                "Data Recebimento",
+                "Situação da Conciliação",
+                "Impacta Saldo Disponível"
+            )
+        )
+
+        var rowCount = 0
+
+        // Period Vehicle Events (FUEL / MAINTENANCE / TOLL / TRIP)
+        val periodEvents = context.vehicleEvents
+            .filter { !it.isLegacyAggregated && it.eventDateMillis in rangeStart..rangeEnd }
+            .filter { ev -> context.report.filter.source == null || ev.externalSource == context.report.filter.source }
+            .sortedByDescending { it.eventDateMillis }
+
+        periodEvents.forEach { ev ->
+            val categoryLabel = when (ev.costType) {
+                VehicleCostType.FUEL -> "COMBUSTÍVEL"
+                VehicleCostType.MAINTENANCE -> "MANUTENÇÃO (DESPESA_OPERACIONAL)"
+                VehicleCostType.TOLL -> "PEDÁGIO"
+                VehicleCostType.TRIP -> "VIAGEM (${String.format(java.util.Locale("pt", "BR"), "%.1f", ev.distanceKm)} km)"
+                VehicleCostType.OPERATIONAL -> "OPERACIONAL"
+                VehicleCostType.INSURANCE_TAX -> "SEGURO/IMPOSTO"
+            }
+            appendRow(
+                sb,
+                listOf(
+                    periodLabel,
+                    "DESPESA_VEICULAR",
+                    ev.tripMode.name,
+                    categoryLabel,
+                    ev.description,
+                    ExportFormatting.formatCsvDecimal(ev.totalAmountCents),
+                    "0,00",
+                    "0,00",
+                    "0,00",
+                    ExportFormatting.formatDatePtBr(ev.eventDateMillis),
+                    "",
+                    "",
+                    "",
+                    if (ev.costType == VehicleCostType.MAINTENANCE) "Despesa operacional (sem reembolso)" else "Custo registrado (${ev.tripMode.name})",
+                    if (ev.linkedTransactionId != null) "Sim (Despesa vinculada)" else "Não (Telemetria)"
+                )
+            )
+            rowCount++
+        }
+
+        // Individual Reimbursements (KM & Toll) — never exported as realized income unless amountReceivedCents > 0
+        rec.items.forEach { item ->
+            val recordType = when (item.status) {
+                ReimbursementStatus.RECEIVED -> "RECEITA_EFETIVA_REEMBOLSO"
+                ReimbursementStatus.PARTIALLY_RECEIVED -> "REEMBOLSO_PARCIAL"
+                else -> "REEMBOLSO_A_RECEBER"
+            }
+            val cashImpact = if (item.amountReceivedCents > 0L) {
+                "Parcial/Efetivo (somente R$ ${ExportFormatting.formatCsvDecimal(item.amountReceivedCents)})"
+            } else {
+                "Não (Previsão / Direito a receber)"
+            }
+            appendRow(
+                sb,
+                listOf(
+                    periodLabel,
+                    recordType,
+                    "WORK",
+                    item.kind.labelPt.uppercase(),
+                    item.description,
+                    ExportFormatting.formatCsvDecimal(item.amountDueCents),
+                    ExportFormatting.formatCsvDecimal(item.amountRequestedCents),
+                    ExportFormatting.formatCsvDecimal(item.amountReceivedCents),
+                    ExportFormatting.formatCsvDecimal(item.amountPendingCents),
+                    ExportFormatting.formatDatePtBr(item.competencyDateMillis),
+                    ExportFormatting.formatDatePtBr(item.requestDateMillis),
+                    ExportFormatting.formatDatePtBr(item.expectedPaymentDateMillis),
+                    ExportFormatting.formatDatePtBr(item.receiptDateMillis),
+                    ExportFormatting.reimbursementStatusLabelPt(item.status),
+                    cashImpact
+                )
+            )
+            rowCount++
+        }
+
+        // Weekly Reimbursement Cycles
+        rec.weeklyCycles.forEach { cycle ->
+            appendRow(
+                sb,
+                listOf(
+                    periodLabel,
+                    "CICLO_SEMANAL_REEMBOLSO",
+                    "WORK",
+                    "KM + PEDÁGIO (${cycle.itemCount} item(ns))",
+                    "Semana ${cycle.weekLabel}",
+                    ExportFormatting.formatCsvDecimal(cycle.totalDueCents),
+                    ExportFormatting.formatCsvDecimal(cycle.totalRequestedCents),
+                    ExportFormatting.formatCsvDecimal(cycle.totalReceivedCents),
+                    ExportFormatting.formatCsvDecimal(cycle.totalPendingCents),
+                    ExportFormatting.formatDatePtBr(cycle.weekStartMillis),
+                    "",
+                    ExportFormatting.formatDatePtBr(cycle.expectedPaymentDateMillis),
+                    "",
+                    if (cycle.isForecastOnly) "${ExportFormatting.reimbursementStatusLabelPt(cycle.status)} (Previsão não confirmada)" else ExportFormatting.reimbursementStatusLabelPt(cycle.status),
+                    if (cycle.totalReceivedCents > 0L) "Somente valor recebido" else "Não (Previsão semanal)"
+                )
+            )
+            rowCount++
+        }
+
+        // Summary reconciliation block
+        sb.append(LINE_END)
+        appendRow(sb, listOf("RESUMO CONCILIADO ($periodLabel)", "Valor"))
+        appendRow(sb, listOf("Custos WORK (período)", ExportFormatting.formatCsvDecimal(vb.workCents)))
+        appendRow(sb, listOf("Custos PERSONAL (período)", ExportFormatting.formatCsvDecimal(vb.personalCents)))
+        appendRow(sb, listOf("Manutenção (estritamente despesa)", ExportFormatting.formatCsvDecimal(vb.maintenanceCents)))
+        appendRow(sb, listOf("Reembolsos Pendentes Não Solicitados (período)", ExportFormatting.formatCsvDecimal(rec.pendingUnrequestedCents)))
+        appendRow(sb, listOf("Reembolsos Solicitados (período)", ExportFormatting.formatCsvDecimal(rec.requestedCents)))
+        appendRow(sb, listOf("Reembolsos Efetivamente Recebidos (período)", ExportFormatting.formatCsvDecimal(rec.effectivelyReceivedCents)))
+        appendRow(sb, listOf("Saldo Pendente de Reembolsos (período)", ExportFormatting.formatCsvDecimal(rec.netPendingCents)))
+        appendRow(sb, listOf("Total Contas a Receber em Aberto (geral)", ExportFormatting.formatCsvDecimal(rec.totalAccountsReceivableCents)))
+
+        return rowCount
     }
 
     internal fun escapeCsvField(value: String): String {

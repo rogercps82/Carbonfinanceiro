@@ -603,4 +603,208 @@ class FinancialRulesEngineTest {
         val laterDistinct = existing.first().copy(id = "tx_4", externalRecordId = null, createdAtMillis = now + 120_000L)
         assertEquals(DeduplicationResult.Unique, FinancialRulesEngine.checkTransactionDuplicate(laterDistinct, existing))
     }
+
+    @Test
+    fun `accounts receivable combines operational income and pending reimbursements without double counting partial receipts`() {
+        val now = System.currentTimeMillis()
+        val acc = AccountEntity(
+            id = "acc1",
+            name = "Conta",
+            institution = "Banco",
+            type = AccountType.CHECKING,
+            initialBalanceCents = 100_000L
+        )
+        val txs = listOf(
+            // Non-reimbursement open PLANNED income: 30_000 open
+            TransactionEntity(
+                id = "tx_op_1",
+                title = "Frete Previsto",
+                type = TransactionType.INCOME,
+                status = TransactionStatus.PLANNED,
+                plannedAmountCents = 30_000L,
+                effectiveAmountCents = 0L,
+                competencyDateMillis = now,
+                categoryId = "cat_inc_services",
+                accountId = "acc1"
+            ),
+            // Non-reimbursement PARTIALLY_SETTLED income: 40_000 planned, 15_000 effective -> 25_000 remaining
+            TransactionEntity(
+                id = "tx_op_2",
+                title = "Serviço Parcial",
+                type = TransactionType.INCOME,
+                status = TransactionStatus.PARTIALLY_SETTLED,
+                plannedAmountCents = 40_000L,
+                effectiveAmountCents = 15_000L,
+                competencyDateMillis = now,
+                settlementDateMillis = now,
+                categoryId = "cat_inc_services",
+                accountId = "acc1"
+            ),
+            // Linked partial reimbursement cash-flow transaction (MUST NOT be counted twice in accountsReceivable!)
+            TransactionEntity(
+                id = "tx_reimb_part",
+                title = "Recebimento Parcial Reembolso KM",
+                type = TransactionType.INCOME,
+                status = TransactionStatus.PARTIALLY_SETTLED,
+                plannedAmountCents = 20_000L,
+                effectiveAmountCents = 8_000L,
+                competencyDateMillis = now,
+                settlementDateMillis = now,
+                categoryId = "cat_inc_reimb",
+                accountId = "acc1",
+                reimbursementId = "reimb_part"
+            )
+        )
+        val reimbs = listOf(
+            ReimbursementEntity(
+                id = "reimb_part",
+                vehicleId = "v1",
+                vehicleEventId = "ev_1",
+                description = "KM Parcial",
+                distanceKm = 200.0,
+                ratePerKmCents = 100L,
+                amountDueCents = 20_000L,
+                amountRequestedCents = 20_000L,
+                amountReceivedCents = 8_000L,
+                status = ReimbursementStatus.PARTIALLY_RECEIVED,
+                linkedCashFlowTransactionId = "tx_reimb_part"
+            )
+        )
+
+        val summary = FinancialRulesEngine.computeDashboardSummary(
+            accounts = listOf(acc),
+            categories = emptyList(),
+            transactions = txs,
+            vehicleEvents = emptyList(),
+            reimbursements = reimbs,
+            filter = FinancialPeriodFilter(PeriodFilterType.MONTHLY, referenceMillis = now)
+        )
+
+        // Operational open receivables = 30_000 + 25_000 = 55_000
+        assertEquals(55_000L, summary.operationalReceivableCents)
+        // Net pending reimbursement = 20_000 - 8_000 = 12_000
+        assertEquals(12_000L, summary.reimbursementsPendingDueCents)
+        // Combined accountsReceivableCents = 55_000 + 12_000 = 67_000 (NOT 79_000!)
+        assertEquals(67_000L, summary.accountsReceivableCents)
+        // Cash inflows effective = 15_000 + 8_000 = 23_000
+        assertEquals(23_000L, summary.periodIncomeEffectiveCents)
+        assertEquals(8_000L, summary.reimbursementInflowsEffectiveCents)
+    }
+
+    @Test
+    fun `weekly reimbursement cycles group Monday to Sunday and project payment on following Friday without inflating cash`() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.MAY, 13, 10, 0, 0) // Wednesday May 13, 2026 (Week: Mon May 11 - Sun May 17, Pay: Fri May 22)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val wedWeek1 = cal.timeInMillis
+        val sunWeek1 = (cal.clone() as java.util.Calendar).apply {
+            set(2026, java.util.Calendar.MAY, 17, 18, 30, 0)
+        }.timeInMillis
+        val tueWeek2 = (cal.clone() as java.util.Calendar).apply {
+            set(2026, java.util.Calendar.MAY, 19, 9, 0, 0) // Week 2: Mon May 18 - Sun May 24, Pay: Fri May 29
+        }.timeInMillis
+
+        val (w1Start, w1End, w1Pay) = FinancialRulesEngine.resolveWeeklyCycleWindow(wedWeek1)
+        val payCal = java.util.Calendar.getInstance().apply { timeInMillis = w1Pay }
+        assertEquals(java.util.Calendar.FRIDAY, payCal.get(java.util.Calendar.DAY_OF_WEEK))
+        assertEquals(22, payCal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertTrue(sunWeek1 in w1Start..w1End)
+
+        val events = listOf(
+            VehicleEventEntity(id = "ev_km_1", vehicleId = "v1", costType = VehicleCostType.TRIP, tripMode = TripMode.WORK, description = "W1 KM", distanceKm = 100.0, totalAmountCents = 0L, eventDateMillis = wedWeek1),
+            VehicleEventEntity(id = "ev_trip_toll_1", vehicleId = "v1", costType = VehicleCostType.TRIP, tripMode = TripMode.WORK, description = "W1 Toll", distanceKm = 0.0, totalAmountCents = 0L, eventDateMillis = sunWeek1),
+            VehicleEventEntity(id = "ev_km_2", vehicleId = "v1", costType = VehicleCostType.TRIP, tripMode = TripMode.WORK, description = "W2 KM", distanceKm = 50.0, totalAmountCents = 0L, eventDateMillis = tueWeek2)
+        )
+        val reimbs = listOf(
+            ReimbursementEntity(
+                id = "reimb_adx_trip1",
+                vehicleId = "v1",
+                vehicleEventId = "ev_km_1",
+                description = "KM W1",
+                distanceKm = 100.0,
+                ratePerKmCents = 99L,
+                amountDueCents = 9_900L,
+                amountRequestedCents = 0L,
+                amountReceivedCents = 0L,
+                status = ReimbursementStatus.PENDING_DUE
+            ),
+            ReimbursementEntity(
+                id = "reimb_toll_adx_1",
+                vehicleId = "v1",
+                vehicleEventId = "ev_trip_toll_1",
+                description = "Pedágios W1",
+                distanceKm = 0.0,
+                ratePerKmCents = 0L,
+                amountDueCents = 4_500L,
+                amountRequestedCents = 4_500L,
+                amountReceivedCents = 0L,
+                status = ReimbursementStatus.REQUESTED
+            ),
+            ReimbursementEntity(
+                id = "reimb_adx_trip2",
+                vehicleId = "v1",
+                vehicleEventId = "ev_km_2",
+                description = "KM W2",
+                distanceKm = 50.0,
+                ratePerKmCents = 99L,
+                amountDueCents = 4_950L,
+                amountRequestedCents = 4_950L,
+                amountReceivedCents = 2_000L,
+                status = ReimbursementStatus.PARTIALLY_RECEIVED
+            )
+        )
+
+        val summary = FinancialRulesEngine.computeDashboardSummary(
+            accounts = listOf(AccountEntity(id = "acc1", name = "Conta", institution = "Banco", type = AccountType.CHECKING, initialBalanceCents = 0L)),
+            categories = emptyList(),
+            transactions = emptyList(),
+            vehicleEvents = events,
+            reimbursements = reimbs,
+            filter = FinancialPeriodFilter(PeriodFilterType.MONTHLY, referenceMillis = wedWeek1)
+        )
+
+        assertEquals(2, summary.weeklyReimbursementCycles.size)
+        val cycle1 = summary.weeklyReimbursementCycles[0]
+        assertEquals(9_900L, cycle1.kmDueCents)
+        assertEquals(4_500L, cycle1.tollDueCents)
+        assertEquals(14_400L, cycle1.totalPendingCents)
+        assertEquals(0L, cycle1.totalReceivedCents)
+        assertTrue(cycle1.isForecastOnly)
+
+        val cycle2 = summary.weeklyReimbursementCycles[1]
+        assertEquals(4_950L, cycle2.kmDueCents)
+        assertEquals(2_000L, cycle2.kmReceivedCents)
+        assertEquals(2_950L, cycle2.kmPendingCents)
+        assertEquals(ReimbursementStatus.PARTIALLY_RECEIVED, cycle2.status)
+        assertEquals(false, cycle2.isForecastOnly)
+
+        // Unpaid Friday forecasts never enter effective cash
+        assertEquals(0L, summary.periodIncomeEffectiveCents)
+    }
+
+    @Test
+    fun `vehicle costs separate WORK vs PERSONAL and maintenance is strictly non-reimbursable`() {
+        val now = System.currentTimeMillis()
+        assertEquals(false, FinancialRulesEngine.isReimbursableVehicleCostType(VehicleCostType.MAINTENANCE))
+        assertEquals(true, FinancialRulesEngine.isReimbursableVehicleCostType(VehicleCostType.TRIP))
+        assertEquals(true, FinancialRulesEngine.isReimbursableVehicleCostType(VehicleCostType.TOLL))
+
+        val events = listOf(
+            VehicleEventEntity(id = "ev1", vehicleId = "v1", costType = VehicleCostType.MAINTENANCE, tripMode = TripMode.WORK, description = "Revisão", totalAmountCents = 50_000L, eventDateMillis = now),
+            VehicleEventEntity(id = "ev2", vehicleId = "v1", costType = VehicleCostType.FUEL, tripMode = TripMode.PERSONAL, description = "Gasolina", totalAmountCents = 20_000L, eventDateMillis = now),
+            VehicleEventEntity(id = "ev3", vehicleId = "v1", costType = VehicleCostType.TOLL, tripMode = TripMode.WORK, description = "Pedágio", totalAmountCents = 1_500L, eventDateMillis = now)
+        )
+        val summary = FinancialRulesEngine.computeDashboardSummary(
+            accounts = emptyList(),
+            categories = emptyList(),
+            transactions = emptyList(),
+            vehicleEvents = events,
+            reimbursements = emptyList(),
+            filter = FinancialPeriodFilter(PeriodFilterType.MONTHLY, referenceMillis = now)
+        )
+        assertEquals(51_500L, summary.workVehicleCostsCents)
+        assertEquals(20_000L, summary.personalVehicleCostsCents)
+        assertEquals(71_500L, summary.totalVehicleCostsCents)
+    }
 }

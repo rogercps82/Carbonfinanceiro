@@ -37,7 +37,8 @@ sealed class AdxPayloadItem {
         val liters: Double,
         val odometerKm: Double,
         val fuelStation: String = "",
-        override val isLegacyAggregated: Boolean = false
+        override val isLegacyAggregated: Boolean = false,
+        val tripMode: TripMode = TripMode.PERSONAL
     ) : AdxPayloadItem()
 
     data class MaintenanceRecord(
@@ -47,7 +48,8 @@ sealed class AdxPayloadItem {
         override val amountCents: Long,
         val serviceSummary: String,
         val workshopName: String = "",
-        override val isLegacyAggregated: Boolean = false
+        override val isLegacyAggregated: Boolean = false,
+        val tripMode: TripMode = TripMode.PERSONAL
     ) : AdxPayloadItem()
 
     data class TollRecord(
@@ -57,7 +59,8 @@ sealed class AdxPayloadItem {
         override val amountCents: Long,
         val originalTollSource: String,
         val plazaName: String = "",
-        override val isLegacyAggregated: Boolean = false
+        override val isLegacyAggregated: Boolean = false,
+        val tripMode: TripMode = TripMode.PERSONAL
     ) : AdxPayloadItem()
 
     data class OperationalExpenseRecord(
@@ -66,7 +69,8 @@ sealed class AdxPayloadItem {
         override val eventDateMillis: Long,
         override val amountCents: Long,
         val description: String,
-        override val isLegacyAggregated: Boolean = false
+        override val isLegacyAggregated: Boolean = false,
+        val tripMode: TripMode = TripMode.PERSONAL
     ) : AdxPayloadItem()
 
     data class TripRecord(

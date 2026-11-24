@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Leaderboard
@@ -52,11 +53,14 @@ import com.example.domain.model.HistoricalIndicatorsReport
 import com.example.domain.model.ProjectedCashFlowReport
 import com.example.domain.model.ProjectionHorizonDays
 import com.example.domain.model.RecurringExpensesReport
+import com.example.domain.model.ReimbursementKind
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.ReportRegime
 import com.example.domain.model.TopExpenseItem
 import com.example.domain.model.TopExpensesLimit
 import com.example.domain.model.TopExpensesReport
 import com.example.domain.model.TrendDirection
+import com.example.domain.model.VehicleReconciliationReport
 import com.example.ui.components.BalanceEvolutionLineChart3D
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
@@ -951,4 +955,222 @@ private fun trendTone(trend: TrendDirection, upIsGood: Boolean): FinancialTone =
     TrendDirection.DOWN -> if (upIsGood) FinancialTone.NEGATIVE else FinancialTone.POSITIVE
     TrendDirection.STABLE -> FinancialTone.TELEMETRY
     TrendDirection.INSUFFICIENT_DATA -> FinancialTone.NEUTRAL
+}
+
+@Composable
+fun VehicleReconciliationSection(
+    reconciliation: VehicleReconciliationReport,
+    periodSummaryLabel: String
+) {
+    val colors = LocalVexFinColors.current
+    val vb = reconciliation.vehicleBreakdown
+
+    MetallicSteelCard(
+        accent = SteelAccent.AMBER,
+        contentPadding = PaddingValues(18.dp),
+        modifier = Modifier.testTag("report_vehicle_reconciliation_card")
+    ) {
+        SectionPlateHeader(
+            title = "Veículos (WORK/PERSONAL) & Reembolsos",
+            subtitle = "Conciliação do período $periodSummaryLabel • Direitos a receber separados do caixa",
+            icon = Icons.Default.DirectionsCar
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Accounts Receivable vs Effective Receipts Summary
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 13.dp,
+            accent = SteelAccent.EMERALD,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "CONTAS A RECEBER & SITUAÇÃO DOS REEMBOLSOS",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            JustifiedKeyValueRow(
+                label = "Total Contas a Receber (em aberto)",
+                value = CurrencyFormatter.formatCents(reconciliation.totalAccountsReceivableCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE,
+                glowValue = reconciliation.totalAccountsReceivableCents > 0L
+            )
+            if (reconciliation.operationalReceivableCents > 0L) {
+                JustifiedKeyValueRow(
+                    label = "Recebíveis operacionais (não reembolso)",
+                    value = CurrencyFormatter.formatCents(reconciliation.operationalReceivableCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = FinancialTone.NEUTRAL
+                )
+            }
+            JustifiedKeyValueRow(
+                label = "Reembolsos a receber (todos períodos)",
+                value = CurrencyFormatter.formatCents(reconciliation.allOpenReimbursementsPendingCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "No período • Pendente (PENDING_DUE)",
+                value = CurrencyFormatter.formatCents(reconciliation.pendingUnrequestedCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
+            JustifiedKeyValueRow(
+                label = "No período • Solicitado (REQUESTED)",
+                value = CurrencyFormatter.formatCents(reconciliation.requestedCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.TELEMETRY
+            )
+            if (reconciliation.partiallyReceivedDueCents > 0L) {
+                JustifiedKeyValueRow(
+                    label = "No período • Parcial (Pago / Restante)",
+                    value = "${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPaidCents)} / ${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPendingCents)}",
+                    valueStyle = NumericCompactStyle,
+                    valueTone = FinancialTone.WARNING
+                )
+            }
+            JustifiedKeyValueRow(
+                label = "No período • Efetivamente recebido",
+                value = CurrencyFormatter.formatCents(reconciliation.effectivelyReceivedCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "KM pendente / Pedágio pendente",
+                value = "${CurrencyFormatter.formatCents(reconciliation.kmPendingCents)} / ${CurrencyFormatter.formatCents(reconciliation.tollPendingCents)}",
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEUTRAL
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Vehicle Operational Costs WORK vs PERSONAL
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 13.dp,
+            accent = SteelAccent.CYAN,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "CUSTOS VEICULARES OPERACIONAIS ($periodSummaryLabel)",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            JustifiedKeyValueRow(
+                label = "Trabalho (WORK • ${vb.workCount} evento(s))",
+                value = CurrencyFormatter.formatCents(vb.workCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
+            JustifiedKeyValueRow(
+                label = "Pessoal (PERSONAL • ${vb.personalCount} evento(s))",
+                value = CurrencyFormatter.formatCents(vb.personalCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEUTRAL
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "Combustível",
+                value = CurrencyFormatter.formatCents(vb.fuelCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Manutenção (despesa, sem reembolso)",
+                value = CurrencyFormatter.formatCents(vb.maintenanceCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Pedágios",
+                value = CurrencyFormatter.formatCents(vb.tollCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Viagens / Operacional (${String.format("%.1f", vb.totalDistanceKm)} km)",
+                value = CurrencyFormatter.formatCents(vb.tripAndOperationalCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.TELEMETRY
+            )
+        }
+
+        if (reconciliation.items.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            EngravedLabel(
+                text = "LANÇAMENTOS DE REEMBOLSO NO PERÍODO (${reconciliation.items.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.steelHighlight
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                reconciliation.items.forEach { row ->
+                    val statusTone = when (row.status) {
+                        ReimbursementStatus.RECEIVED -> FinancialTone.POSITIVE
+                        ReimbursementStatus.REQUESTED -> FinancialTone.TELEMETRY
+                        else -> FinancialTone.WARNING
+                    }
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 11.dp,
+                        accent = if (row.status == ReimbursementStatus.RECEIVED) SteelAccent.EMERALD else SteelAccent.AMBER,
+                        contentPadding = PaddingValues(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            EngravedText(
+                                text = "[${row.kind.labelPt}] ${row.description}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            EngravedText(
+                                text = row.status.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                tone = statusTone
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val originDetail = if (row.kind == ReimbursementKind.KM) {
+                            "${String.format("%.1f", row.distanceKm)} km × ${CurrencyFormatter.formatCents(row.ratePerKmCents)}/km"
+                        } else {
+                            "Pedágio${row.tollSource?.let { " • $it" } ?: ""}"
+                        }
+                        EngravedLabel(
+                            text = "$originDetail • Comp.: ${CurrencyFormatter.formatShortDate(row.competencyDateMillis)} • Prev. Sexta: ${CurrencyFormatter.formatShortDate(row.expectedPaymentDateMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            maxLines = 2
+                        )
+                        if (row.receiptDateMillis != null) {
+                            EngravedLabel(
+                                text = "Recebido em: ${CurrencyFormatter.formatShortDate(row.receiptDateMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.incomeGreen
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        JustifiedKeyValueRow(
+                            label = "Devido / Recebido / Pendente",
+                            value = "${CurrencyFormatter.formatCents(row.amountDueCents)} / ${CurrencyFormatter.formatCents(row.amountReceivedCents)} / ${CurrencyFormatter.formatCents(row.amountPendingCents)}",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = if (row.amountPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

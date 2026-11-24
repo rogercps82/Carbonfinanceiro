@@ -2,7 +2,9 @@ package com.example.domain.rules
 
 import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
+import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VehicleEventEntity
 import com.example.domain.model.AccountType
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.AdvancedReportFilter
@@ -12,6 +14,7 @@ import com.example.domain.model.CategoryBreakdownItem
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.DreReport
 import com.example.domain.model.EvolutionComparisonReport
+import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.HistoricalIndicatorPoint
 import com.example.domain.model.HistoricalIndicatorsReport
 import com.example.domain.model.MonthlyEvolutionPoint
@@ -20,12 +23,20 @@ import com.example.domain.model.ProjectedCashFlowReport
 import com.example.domain.model.RecurrenceFrequency
 import com.example.domain.model.RecurringExpensesReport
 import com.example.domain.model.RecurringMonthlyPoint
+import com.example.domain.model.ReimbursementKind
+import com.example.domain.model.ReimbursementReportRow
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.ReportRegime
 import com.example.domain.model.TopExpenseItem
 import com.example.domain.model.TopExpensesReport
 import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.TrendDirection
+import com.example.domain.model.TripMode
+import com.example.domain.model.VehicleCostType
+import com.example.domain.model.VehicleModeBreakdown
+import com.example.domain.model.VehicleReconciliationReport
+import com.example.domain.model.WeeklyReimbursementCycle
 import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -46,7 +57,10 @@ internal object AdvancedReportsCalculator {
         categories: List<CategoryEntity>,
         transactions: List<TransactionEntity>,
         filter: AdvancedReportFilter,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        vehicleEvents: List<VehicleEventEntity> = emptyList(),
+        reimbursements: List<ReimbursementEntity> = emptyList(),
+        weeklyReimbursementCycles: List<WeeklyReimbursementCycle> = emptyList()
     ): AdvancedFinancialReport {
         val (rangeStart, rangeEnd) = filter.period.resolveRange()
         val categoryMap = categories.associateBy { it.id }
@@ -126,6 +140,17 @@ internal object AdvancedReportsCalculator {
             filter = filter
         )
 
+        // 9. Vehicle Operational Costs (WORK vs PERSONAL) & Reimbursement Reconciliation
+        val vehicleReconciliation = computeVehicleReconciliation(
+            activeAll = activeAll,
+            vehicleEvents = vehicleEvents,
+            reimbursements = reimbursements,
+            weeklyReimbursementCycles = weeklyReimbursementCycles,
+            filter = filter,
+            rangeStart = rangeStart,
+            rangeEnd = rangeEnd
+        )
+
         return AdvancedFinancialReport(
             filter = filter,
             dre = dre,
@@ -136,7 +161,8 @@ internal object AdvancedReportsCalculator {
             projectedCashFlow = projectedCashFlow,
             recurringExpenses = recurringExpenses,
             topExpenses = topExpenses,
-            historicalIndicators = historicalIndicators
+            historicalIndicators = historicalIndicators,
+            vehicleReconciliation = vehicleReconciliation
         )
     }
 
@@ -897,6 +923,154 @@ internal object AdvancedReportsCalculator {
 
     private fun yearOf(millis: Long): Int =
         Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.YEAR)
+
+    private fun computeVehicleReconciliation(
+        activeAll: List<TransactionEntity>,
+        vehicleEvents: List<VehicleEventEntity>,
+        reimbursements: List<ReimbursementEntity>,
+        weeklyReimbursementCycles: List<WeeklyReimbursementCycle>,
+        filter: AdvancedReportFilter,
+        rangeStart: Long,
+        rangeEnd: Long
+    ): VehicleReconciliationReport {
+        val periodEvents = vehicleEvents
+            .filter { !it.isLegacyAggregated && it.eventDateMillis in rangeStart..rangeEnd }
+            .filter { ev -> filter.source == null || ev.externalSource == filter.source }
+
+        val workEvents = periodEvents.filter { it.tripMode == TripMode.WORK }
+        val personalEvents = periodEvents.filter { it.tripMode == TripMode.PERSONAL }
+
+        val breakdown = VehicleModeBreakdown(
+            workCents = workEvents.sumOf { it.totalAmountCents },
+            personalCents = personalEvents.sumOf { it.totalAmountCents },
+            fuelCents = periodEvents.filter { it.costType == VehicleCostType.FUEL }.sumOf { it.totalAmountCents },
+            maintenanceCents = periodEvents.filter { it.costType == VehicleCostType.MAINTENANCE }.sumOf { it.totalAmountCents },
+            tollCents = periodEvents.filter { it.costType == VehicleCostType.TOLL }.sumOf { it.totalAmountCents },
+            tripAndOperationalCents = periodEvents.filter {
+                it.costType == VehicleCostType.TRIP ||
+                    it.costType == VehicleCostType.OPERATIONAL ||
+                    it.costType == VehicleCostType.INSURANCE_TAX
+            }.sumOf { it.totalAmountCents },
+            workCount = workEvents.size,
+            personalCount = personalEvents.size,
+            totalDistanceKm = periodEvents.sumOf { it.distanceKm },
+            eventCount = periodEvents.size
+        )
+
+        val eventsById = vehicleEvents.associateBy { it.id }
+        val txById = activeAll.associateBy { it.id }
+        val txByReimbId = activeAll
+            .filter { !it.reimbursementId.isNullOrBlank() && it.type == TransactionType.INCOME }
+            .groupBy { it.reimbursementId!! }
+
+        val scopedReimbursements = reimbursements.filter { r ->
+            val ev = eventsById[r.vehicleEventId]
+            val competencyMillis = ev?.eventDateMillis ?: r.createdAtMillis
+            val inPeriod = competencyMillis in rangeStart..rangeEnd
+            val matchesSource = filter.source == null ||
+                (ev?.externalSource == filter.source) ||
+                (ev == null && filter.source == ExternalSourceSystem.AUTOVEX_ADX && r.id.contains("_adx_"))
+            inPeriod && matchesSource
+        }
+
+        val rows = scopedReimbursements.map { r ->
+            val ev = eventsById[r.vehicleEventId]
+            val competencyMillis = ev?.eventDateMillis ?: r.createdAtMillis
+            val isToll = r.id.startsWith("reimb_toll_adx_") ||
+                ev?.costType == VehicleCostType.TOLL ||
+                (r.distanceKm <= 0.0 && r.ratePerKmCents <= 0L)
+            val kind = if (isToll) ReimbursementKind.TOLL else ReimbursementKind.KM
+            val linkedTx = r.linkedCashFlowTransactionId?.let { txById[it] }
+                ?: txByReimbId[r.id]?.firstOrNull { it.effectiveAmountCents > 0L }
+            val receiptDateMillis = if (r.amountReceivedCents > 0L) {
+                linkedTx?.settlementDateMillis ?: r.updatedAtMillis
+            } else {
+                null
+            }
+            val requestDateMillis = if (
+                r.status == ReimbursementStatus.REQUESTED ||
+                r.status == ReimbursementStatus.PARTIALLY_RECEIVED ||
+                (r.status == ReimbursementStatus.RECEIVED && r.amountRequestedCents > 0L)
+            ) {
+                r.updatedAtMillis
+            } else {
+                null
+            }
+            val expectedPayment = FinancialRulesEngine.resolveWeeklyCycleWindow(competencyMillis).third
+            val pending = (r.amountDueCents - r.amountReceivedCents).coerceAtLeast(0L)
+
+            ReimbursementReportRow(
+                id = r.id,
+                kind = kind,
+                description = r.description,
+                status = r.status,
+                competencyDateMillis = competencyMillis,
+                requestDateMillis = requestDateMillis,
+                receiptDateMillis = receiptDateMillis,
+                expectedPaymentDateMillis = expectedPayment,
+                amountDueCents = r.amountDueCents,
+                amountRequestedCents = r.amountRequestedCents,
+                amountReceivedCents = r.amountReceivedCents,
+                amountPendingCents = pending,
+                distanceKm = r.distanceKm,
+                ratePerKmCents = r.ratePerKmCents,
+                tollSource = ev?.tollSource
+            )
+        }.sortedByDescending { it.competencyDateMillis }
+
+        val totalDue = rows.sumOf { it.amountDueCents }
+        val pendingUnrequested = rows.filter { it.status == ReimbursementStatus.PENDING_DUE }.sumOf { it.amountPendingCents }
+        val requested = rows.filter { it.status == ReimbursementStatus.REQUESTED }
+            .sumOf { (it.amountRequestedCents - it.amountReceivedCents).coerceAtLeast(0L) }
+        val partialRows = rows.filter { it.status == ReimbursementStatus.PARTIALLY_RECEIVED }
+        val partialDue = partialRows.sumOf { it.amountDueCents }
+        val partialPaid = partialRows.sumOf { it.amountReceivedCents }
+        val partialPending = partialRows.sumOf { it.amountPendingCents }
+        val effectivelyReceived = rows.sumOf { it.amountReceivedCents }
+        val netPending = rows.sumOf { it.amountPendingCents }
+
+        val kmPending = rows.filter { it.kind == ReimbursementKind.KM }.sumOf { it.amountPendingCents }
+        val tollPending = rows.filter { it.kind == ReimbursementKind.TOLL }.sumOf { it.amountPendingCents }
+        val kmReceived = rows.filter { it.kind == ReimbursementKind.KM }.sumOf { it.amountReceivedCents }
+        val tollReceived = rows.filter { it.kind == ReimbursementKind.TOLL }.sumOf { it.amountReceivedCents }
+
+        val operationalReceivable = activeAll
+            .filter { it.type == TransactionType.INCOME && it.reimbursementId.isNullOrBlank() }
+            .filter { it.status == TransactionStatus.PLANNED || it.status == TransactionStatus.DUE || it.status == TransactionStatus.PARTIALLY_SETTLED }
+            .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+
+        val allOpenReimbPending = reimbursements.sumOf { (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L) }
+
+        val allCycles = if (weeklyReimbursementCycles.isNotEmpty() || reimbursements.isEmpty()) {
+            weeklyReimbursementCycles
+        } else {
+            FinancialRulesEngine.computeWeeklyReimbursementCycles(reimbursements, vehicleEvents)
+        }
+        val periodCycles = allCycles.filter { cycle ->
+            cycle.weekStartMillis <= rangeEnd && cycle.weekEndMillis >= rangeStart
+        }
+
+        return VehicleReconciliationReport(
+            vehicleBreakdown = breakdown,
+            totalDueCents = totalDue,
+            pendingUnrequestedCents = pendingUnrequested,
+            requestedCents = requested,
+            partiallyReceivedDueCents = partialDue,
+            partiallyReceivedPaidCents = partialPaid,
+            partiallyReceivedPendingCents = partialPending,
+            effectivelyReceivedCents = effectivelyReceived,
+            netPendingCents = netPending,
+            kmPendingCents = kmPending,
+            tollPendingCents = tollPending,
+            kmReceivedCents = kmReceived,
+            tollReceivedCents = tollReceived,
+            operationalReceivableCents = operationalReceivable,
+            allOpenReimbursementsPendingCents = allOpenReimbPending,
+            totalAccountsReceivableCents = operationalReceivable + allOpenReimbPending,
+            items = rows,
+            weeklyCycles = periodCycles.ifEmpty { allCycles }
+        )
+    }
 
     private fun startOfDayMillis(millis: Long): Long =
         Calendar.getInstance().apply {

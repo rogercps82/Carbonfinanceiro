@@ -49,9 +49,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.VehicleEventEntity
 import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.ReimbursementKind
 import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TripMode
 import com.example.domain.model.VehicleCostType
@@ -62,6 +65,7 @@ import com.example.ui.components.EngravedLabel
 import com.example.ui.components.EngravedText
 import com.example.ui.components.FinancialTone
 import com.example.ui.components.JustifiedEngravedCurrency
+import com.example.ui.components.JustifiedKeyValueRow
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
@@ -70,6 +74,7 @@ import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericKpiStyle
 import com.example.ui.viewmodel.FinanceUiState
+import com.example.ui.viewmodel.LedgerFilterHelpers
 
 private enum class VehicleSectionTab(val label: String) {
     OPERATIONAL("Custos Operacionais"),
@@ -87,10 +92,44 @@ fun VehiclesScreen(
 ) {
     val colors = LocalVexFinColors.current
     var selectedTab by remember { mutableStateOf(VehicleSectionTab.OPERATIONAL) }
+    var includeAllPeriods by remember { mutableStateOf(false) }
+    var selectedTripModeFilter by remember { mutableStateOf<TripMode?>(null) }
+    var selectedCostTypeFilter by remember { mutableStateOf<VehicleCostType?>(null) }
+    var selectedReimbKindFilter by remember { mutableStateOf<ReimbursementKind?>(null) }
 
-    val totalDue = state.reimbursements.sumOf { it.amountDueCents }
-    val totalRequested = state.reimbursements.sumOf { it.amountRequestedCents }
-    val totalReceived = state.reimbursements.sumOf { it.amountReceivedCents }
+    val eventsById = remember(state.vehicleEvents) { state.vehicleEvents.associateBy { it.id } }
+
+    val eventsResult = remember(
+        state.vehicleEvents,
+        state.periodFilter,
+        includeAllPeriods,
+        selectedCostTypeFilter,
+        selectedTripModeFilter
+    ) {
+        LedgerFilterHelpers.filterVehicleEvents(
+            events = state.vehicleEvents,
+            periodFilter = state.periodFilter,
+            includeAllPeriods = includeAllPeriods,
+            costTypeFilter = selectedCostTypeFilter,
+            tripModeFilter = selectedTripModeFilter
+        )
+    }
+
+    val reimbResult = remember(
+        state.reimbursements,
+        state.vehicleEvents,
+        state.periodFilter,
+        includeAllPeriods,
+        selectedReimbKindFilter
+    ) {
+        LedgerFilterHelpers.filterReimbursements(
+            reimbursements = state.reimbursements,
+            vehicleEvents = state.vehicleEvents,
+            periodFilter = state.periodFilter,
+            includeAllPeriods = includeAllPeriods,
+            kindFilter = selectedReimbKindFilter
+        )
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -278,22 +317,43 @@ fun VehiclesScreen(
                 }
             }
 
-            // Segmented View: Custos Operacionais vs Reembolsos (dedicated separated view!)
+            // Period Scope Toggle + Operational / Reimbursements Tabs
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    VehicleSectionTab.entries.forEach { tab ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         MetallicFilterChip(
-                            label = tab.label,
-                            selected = selectedTab == tab,
-                            accentColor = if (tab == VehicleSectionTab.REIMBURSEMENTS) colors.warningAmber else colors.telemetryCyan,
-                            onClick = { selectedTab = tab },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vehicle_tab_${tab.name.lowercase()}")
+                            label = "Período Ativo (${state.periodFilter.type.labelPt})",
+                            selected = !includeAllPeriods,
+                            accentColor = colors.telemetryCyan,
+                            onClick = { includeAllPeriods = false },
+                            modifier = Modifier.weight(1f).testTag("vehicle_scope_period_chip")
                         )
+                        MetallicFilterChip(
+                            label = "Todo o Histórico",
+                            selected = includeAllPeriods,
+                            accentColor = colors.warningAmber,
+                            onClick = { includeAllPeriods = true },
+                            modifier = Modifier.weight(1f).testTag("vehicle_scope_all_chip")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VehicleSectionTab.entries.forEach { tab ->
+                            MetallicFilterChip(
+                                label = tab.label,
+                                selected = selectedTab == tab,
+                                accentColor = if (tab == VehicleSectionTab.REIMBURSEMENTS) colors.warningAmber else colors.telemetryCyan,
+                                onClick = { selectedTab = tab },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vehicle_tab_${tab.name.lowercase()}")
+                            )
+                        }
                     }
                 }
             }
@@ -316,21 +376,131 @@ fun VehiclesScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (tab == VehicleSectionTab.OPERATIONAL) {
-                            if (state.vehicleEvents.isEmpty()) {
+                            // WORK vs PERSONAL & Cost Type Breakdown Card
+                            MetallicSteelCard(
+                                accent = SteelAccent.CYAN,
+                                contentPadding = PaddingValues(16.dp),
+                                modifier = Modifier.testTag("vehicle_operational_breakdown_card")
+                            ) {
+                                EngravedText(
+                                    text = "Separação Operacional (WORK vs PERSONAL)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    tone = FinancialTone.TELEMETRY
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                DebossedWellBox(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 12.dp,
+                                    contentPadding = PaddingValues(11.dp)
+                                ) {
+                                    JustifiedKeyValueRow(
+                                        label = "Modo Trabalho (WORK)",
+                                        value = CurrencyFormatter.formatCents(eventsResult.workCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.WARNING
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "Modo Pessoal (PERSONAL)",
+                                        value = CurrencyFormatter.formatCents(eventsResult.personalCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEUTRAL
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    EngravedDivider()
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    JustifiedKeyValueRow(
+                                        label = "Combustível",
+                                        value = CurrencyFormatter.formatCents(eventsResult.fuelCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEGATIVE
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "Manutenção (despesa, sem reembolso)",
+                                        value = CurrencyFormatter.formatCents(eventsResult.maintenanceCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEGATIVE
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "Pedágios",
+                                        value = CurrencyFormatter.formatCents(eventsResult.tollCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEGATIVE
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "Viagens / Outros (${String.format("%.1f", eventsResult.totalKm)} km)",
+                                        value = CurrencyFormatter.formatCents(eventsResult.tripCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.TELEMETRY
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    MetallicFilterChip(
+                                        label = "Todos Modos",
+                                        selected = selectedTripModeFilter == null,
+                                        accentColor = colors.steelHighlight,
+                                        onClick = { selectedTripModeFilter = null }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "WORK",
+                                        selected = selectedTripModeFilter == TripMode.WORK,
+                                        accentColor = colors.warningAmber,
+                                        onClick = { selectedTripModeFilter = TripMode.WORK }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "PERSONAL",
+                                        selected = selectedTripModeFilter == TripMode.PERSONAL,
+                                        accentColor = colors.telemetryCyan,
+                                        onClick = { selectedTripModeFilter = TripMode.PERSONAL }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "Combustível",
+                                        selected = selectedCostTypeFilter == VehicleCostType.FUEL,
+                                        accentColor = colors.expenseRed,
+                                        onClick = {
+                                            selectedCostTypeFilter = if (selectedCostTypeFilter == VehicleCostType.FUEL) null else VehicleCostType.FUEL
+                                        }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "Manutenção",
+                                        selected = selectedCostTypeFilter == VehicleCostType.MAINTENANCE,
+                                        accentColor = colors.expenseRed,
+                                        onClick = {
+                                            selectedCostTypeFilter = if (selectedCostTypeFilter == VehicleCostType.MAINTENANCE) null else VehicleCostType.MAINTENANCE
+                                        }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "Pedágio",
+                                        selected = selectedCostTypeFilter == VehicleCostType.TOLL,
+                                        accentColor = colors.warningAmber,
+                                        onClick = {
+                                            selectedCostTypeFilter = if (selectedCostTypeFilter == VehicleCostType.TOLL) null else VehicleCostType.TOLL
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (eventsResult.items.isEmpty()) {
                                 MetallicSteelCard(contentPadding = PaddingValues(18.dp)) {
                                     EngravedLabel(
-                                        text = "Nenhum custo operacional registrado. Cadastre um veículo e lance abastecimentos, manutenções, pedágios ou viagens.",
+                                        text = "Nenhum custo operacional no período/filtro selecionado.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 3
                                     )
                                 }
                             } else {
-                                state.vehicleEvents.forEach { ev ->
+                                eventsResult.items.forEach { ev ->
                                     VehicleEventPlate(event = ev)
                                 }
                             }
                         } else {
-                            // Dedicated Reimbursements Summary (Devido / Solicitado / Recebido separated)
+                            // Dedicated Reimbursements Summary (Devido / Solicitado / Recebido / Pendente + KM vs Pedágio)
                             MetallicSteelCard(
                                 accent = SteelAccent.AMBER,
                                 contentPadding = PaddingValues(16.dp),
@@ -343,38 +513,101 @@ fun VehiclesScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 EngravedLabel(
-                                    text = "Apenas deslocamentos em modo Trabalho geram reembolso. Ao receber, o valor entra uma única vez no Fluxo de Caixa (sem duplicidade).",
+                                    text = "Direitos a receber (KM e Pedágios WORK) não compõem o Saldo Disponível até o recebimento efetivo. Manutenções nunca geram reembolso.",
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 3
                                 )
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    ReimbCounterCell("DEVIDO", totalDue, FinancialTone.WARNING, SteelAccent.AMBER, Modifier.weight(1f))
-                                    ReimbCounterCell("SOLICITADO", totalRequested, FinancialTone.TELEMETRY, SteelAccent.CYAN, Modifier.weight(1f))
-                                    ReimbCounterCell("RECEBIDO", totalReceived, FinancialTone.POSITIVE, SteelAccent.EMERALD, Modifier.weight(1f))
+                                    ReimbCounterCell("DEVIDO", reimbResult.dueCents, FinancialTone.WARNING, SteelAccent.AMBER, Modifier.weight(1f))
+                                    ReimbCounterCell("SOLICITADO", reimbResult.requestedCents, FinancialTone.TELEMETRY, SteelAccent.CYAN, Modifier.weight(1f))
+                                    ReimbCounterCell("RECEBIDO", reimbResult.receivedCents, FinancialTone.POSITIVE, SteelAccent.EMERALD, Modifier.weight(1f))
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                DebossedWellBox(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 11.dp,
+                                    accent = SteelAccent.AMBER,
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+                                ) {
+                                    JustifiedKeyValueRow(
+                                        label = "Saldo pendente (filtro)",
+                                        value = CurrencyFormatter.formatCents(reimbResult.pendingCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.WARNING,
+                                        glowValue = reimbResult.pendingCents > 0L
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "KM pendente / Pedágio pendente",
+                                        value = "${CurrencyFormatter.formatCents(reimbResult.kmPendingCents)} / ${CurrencyFormatter.formatCents(reimbResult.tollPendingCents)}",
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEUTRAL
+                                    )
+                                    if (!includeAllPeriods && state.summary.reimbursementsPendingDueCents != reimbResult.pendingCents) {
+                                        JustifiedKeyValueRow(
+                                            label = "Total geral a receber (todos períodos)",
+                                            value = CurrencyFormatter.formatCents(state.summary.reimbursementsPendingDueCents),
+                                            valueStyle = NumericCompactStyle,
+                                            valueTone = FinancialTone.TELEMETRY
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    MetallicFilterChip(
+                                        label = "Todos",
+                                        selected = selectedReimbKindFilter == null,
+                                        accentColor = colors.steelHighlight,
+                                        onClick = { selectedReimbKindFilter = null }
+                                    )
+                                    MetallicFilterChip(
+                                        label = "KM",
+                                        selected = selectedReimbKindFilter == ReimbursementKind.KM,
+                                        accentColor = colors.telemetryCyan,
+                                        onClick = { selectedReimbKindFilter = ReimbursementKind.KM },
+                                        modifier = Modifier.testTag("reimb_filter_km_chip")
+                                    )
+                                    MetallicFilterChip(
+                                        label = "Pedágios",
+                                        selected = selectedReimbKindFilter == ReimbursementKind.TOLL,
+                                        accentColor = colors.warningAmber,
+                                        onClick = { selectedReimbKindFilter = ReimbursementKind.TOLL },
+                                        modifier = Modifier.testTag("reimb_filter_toll_chip")
+                                    )
                                 }
                             }
 
-                            if (state.reimbursements.isEmpty()) {
+                            if (reimbResult.items.isEmpty()) {
                                 MetallicSteelCard(contentPadding = PaddingValues(18.dp)) {
                                     EngravedLabel(
-                                        text = "Nenhum reembolso gerado ainda. Registre uma Viagem em modo Trabalho para cálculo automático por km rodado.",
+                                        text = "Nenhum reembolso encontrado para o período e filtro selecionados.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 3
                                     )
                                 }
                             } else {
-                                state.reimbursements.forEach { reimb ->
+                                reimbResult.items.forEach { reimb ->
                                     ReimbursementPlate(
                                         item = reimb,
+                                        linkedEvent = eventsById[reimb.vehicleEventId],
                                         hasAccount = state.accounts.isNotEmpty(),
                                         onRequest = { onRequestReimbursement(reimb.id) },
                                         onReceive = { onReceiveReimbursement(reimb) }
                                     )
                                 }
+                            }
+
+                            if (state.summary.weeklyReimbursementCycles.isNotEmpty()) {
+                                WeeklyReimbursementCyclesCard(
+                                    cycles = state.summary.weeklyReimbursementCycles
+                                )
                             }
                         }
                     }
@@ -473,12 +706,16 @@ private fun VehicleEventPlate(event: VehicleEventEntity) {
 @Composable
 private fun ReimbursementPlate(
     item: ReimbursementEntity,
+    linkedEvent: VehicleEventEntity?,
     hasAccount: Boolean,
     onRequest: () -> Unit,
     onReceive: () -> Unit
 ) {
     val colors = LocalVexFinColors.current
     val remaining = (item.amountDueCents - item.amountReceivedCents).coerceAtLeast(0L)
+    val kind = LedgerFilterHelpers.classifyReimbursementKind(item, linkedEvent)
+    val detailText = LedgerFilterHelpers.formatReimbursementOriginDetail(item, linkedEvent)
+    val dateLabel = CurrencyFormatter.formatShortDate(linkedEvent?.eventDateMillis ?: item.createdAtMillis)
 
     MetallicSteelCard(
         cornerRadius = 16.dp,
@@ -491,14 +728,39 @@ private fun ReimbursementPlate(
             verticalAlignment = Alignment.Top
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (kind == ReimbursementKind.KM) colors.telemetryCyan.copy(alpha = 0.16f) else colors.warningAmberDim)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        EngravedLabel(
+                            text = kind.labelPt.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (kind == ReimbursementKind.KM) colors.telemetryCyan else colors.warningAmber
+                        )
+                    }
+                    EngravedLabel(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 EngravedText(text = item.description, style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(2.dp))
                 EngravedLabel(
-                    text = "ID ${item.id.take(8).uppercase()} • ${String.format("%.1f", item.distanceKm)} km × ${CurrencyFormatter.formatCents(item.ratePerKmCents)}/km",
+                    text = detailText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted
+                    color = colors.textMuted,
+                    maxLines = 2
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -523,6 +785,15 @@ private fun ReimbursementPlate(
             ReimbCounterCell("DEVIDO", item.amountDueCents, FinancialTone.WARNING, SteelAccent.AMBER, Modifier.weight(1f))
             ReimbCounterCell("SOLICITADO", item.amountRequestedCents, FinancialTone.TELEMETRY, SteelAccent.CYAN, Modifier.weight(1f))
             ReimbCounterCell("RECEBIDO", item.amountReceivedCents, FinancialTone.POSITIVE, SteelAccent.EMERALD, Modifier.weight(1f))
+        }
+        if (remaining > 0L && item.amountReceivedCents > 0L) {
+            Spacer(modifier = Modifier.height(6.dp))
+            JustifiedKeyValueRow(
+                label = "Saldo restante a receber",
+                value = CurrencyFormatter.formatCents(remaining),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
         }
 
         if (remaining > 0L) {

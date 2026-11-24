@@ -66,13 +66,9 @@ import com.example.ui.components.SteelAccent
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.viewmodel.FinanceUiState
-
-private enum class TxTab(val label: String) {
-    ALL("Todos"),
-    INCOME("Receitas"),
-    EXPENSE("Despesas"),
-    CASH_FLOW("Fluxo de Caixa")
-}
+import com.example.ui.viewmodel.LedgerFilterHelpers
+import com.example.ui.viewmodel.TxStatusQuickFilter
+import com.example.ui.viewmodel.TxTab
 
 @Composable
 fun TransactionsScreen(
@@ -83,6 +79,7 @@ fun TransactionsScreen(
 ) {
     val colors = LocalVexFinColors.current
     var selectedTab by remember { mutableStateOf(TxTab.ALL) }
+    var statusQuickFilter by remember { mutableStateOf(TxStatusQuickFilter.ALL) }
 
     val categoryMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val accountMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
@@ -90,19 +87,16 @@ fun TransactionsScreen(
         state.periods.filter { it.status != PeriodStatus.OPEN }.map { it.periodKey }.toSet()
     }
 
-    val filteredTx = remember(state.transactions, selectedTab, state.periodFilter) {
-        val (rangeStart, rangeEnd) = state.periodFilter.resolveRange()
-        when (selectedTab) {
-            TxTab.ALL -> state.transactions
-            TxTab.INCOME -> state.transactions.filter { it.type == TransactionType.INCOME }
-            TxTab.EXPENSE -> state.transactions.filter { it.type == TransactionType.EXPENSE }
-            TxTab.CASH_FLOW -> state.transactions.filter {
-                it.status != TransactionStatus.CANCELLED &&
-                    it.effectiveAmountCents > 0L &&
-                    FinancialRulesEngine.effectiveDateMillis(it) in rangeStart..rangeEnd
-            }
-        }
+    val periodRange = remember(state.periodFilter) { state.periodFilter.resolveRange() }
+    val filterResult = remember(state.transactions, selectedTab, state.periodFilter, statusQuickFilter) {
+        LedgerFilterHelpers.filterTransactionsForTab(
+            transactions = state.transactions,
+            tab = selectedTab,
+            periodFilter = state.periodFilter,
+            statusQuickFilter = statusQuickFilter
+        )
     }
+    val filteredTx = filterResult.items
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -170,6 +164,85 @@ fun TransactionsScreen(
                             onClick = { selectedTab = tab },
                             modifier = Modifier.testTag("tx_tab_${tab.name.lowercase()}")
                         )
+                    }
+                }
+            }
+
+            // Status quick filter & 1:1 filtered totals summary card
+            item {
+                MetallicSteelCard(
+                    cornerRadius = 16.dp,
+                    accent = SteelAccent.NONE,
+                    contentPadding = PaddingValues(12.dp),
+                    modifier = Modifier.testTag("tx_period_summary_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TxStatusQuickFilter.entries.forEach { stFilter ->
+                            MetallicFilterChip(
+                                label = stFilter.label,
+                                selected = statusQuickFilter == stFilter,
+                                accentColor = colors.telemetryCyan,
+                                onClick = { statusQuickFilter = stFilter },
+                                modifier = Modifier.testTag("tx_status_filter_${stFilter.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 11.dp,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+                    ) {
+                        JustifiedKeyValueRow(
+                            label = "Período (${state.periodFilter.type.labelPt})",
+                            value = "${CurrencyFormatter.formatDayMonth(periodRange.first)}–${CurrencyFormatter.formatShortDate(periodRange.second)} • ${filterResult.count} item(ns)",
+                            valueTone = FinancialTone.TELEMETRY
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        when (selectedTab) {
+                            TxTab.INCOME -> {
+                                JustifiedKeyValueRow(
+                                    label = "Receitas efetivadas (filtradas)",
+                                    value = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.POSITIVE
+                                )
+                                JustifiedKeyValueRow(
+                                    label = "Receitas previstas (filtradas)",
+                                    value = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.NEUTRAL
+                                )
+                            }
+                            TxTab.EXPENSE -> {
+                                JustifiedKeyValueRow(
+                                    label = "Despesas efetivadas (filtradas)",
+                                    value = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.NEGATIVE
+                                )
+                                JustifiedKeyValueRow(
+                                    label = "Despesas previstas (filtradas)",
+                                    value = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.NEUTRAL
+                                )
+                            }
+                            else -> {
+                                JustifiedKeyValueRow(
+                                    label = "Entradas / Saídas efetivas (lista)",
+                                    value = "${CurrencyFormatter.formatCents(filterResult.effectiveIncomeCents)} / ${CurrencyFormatter.formatCents(filterResult.effectiveExpenseCents)}",
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = if (filterResult.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -254,12 +327,12 @@ fun TransactionsScreen(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             EngravedText(
-                                text = "Nenhum lançamento registrado",
+                                text = "Nenhum lançamento no período/filtro",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             EngravedLabel(
-                                text = "Use os botões acima para registrar receitas ou despesas com suporte a recorrência, parcelamento e liquidação parcial.",
+                                text = "Ajuste o período, a aba ou os filtros acima — ou use os botões + Rec / + Desp para registrar novos lançamentos.",
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 3
                             )
