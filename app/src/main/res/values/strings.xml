@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VexFin</string>
+    <string name="app_tagline">Precisão Financeira &amp; Custos Veiculares</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Painel</string>
+    <string name="nav_transactions">Lançamentos</string>
+    <string name="nav_accounts">Contas</string>
+    <string name="nav_vehicles">Veículos</string>
+    <string name="nav_reports">Relatórios</string>
+
+    <!-- Dashboard & Home -->
+    <string name="health_home_title">SAÚDE FINANCEIRA</string>
+    <string name="dashboard_title">Painel Financeiro</string>
+    <string name="dashboard_total_balance">SALDO TOTAL DISPONÍVEL</string>
+    <string name="dashboard_income">Receitas</string>
+    <string name="dashboard_expense">Despesas</string>
+    <string name="dashboard_result">Resultado</string>
+    <string name="dashboard_payable">A Pagar</string>
+    <string name="dashboard_receivable">A Receber</string>
+    <string name="dashboard_category_breakdown">Despesas por Categoria</string>
+    <string name="dashboard_expense_classes_bars">Classes de Despesas</string>
+    <string name="dashboard_expense_classes_subtitle">Gráfico de barras • toque para detalhar</string>
+    <string name="dashboard_monthly_evolution">Evolução Financeira Mensal</string>
+    <string name="dashboard_cash_flow">Fluxo de Caixa</string>
+    <string name="dashboard_performance">Indicadores de Desempenho</string>
+
+    <!-- Actions -->
+    <string name="action_add_income">Receita</string>
+    <string name="action_add_expense">Despesa</string>
+    <string name="action_transfer">Transferir</string>
+    <string name="action_save">Salvar</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_load_demo">Carregar Exemplo (Demo)</string>
+    <string name="action_clear_demo">Limpar Dados Demo</string>
+
+    <!-- Demo Disclaimer -->
+    <string name="demo_mode_badge">MODO DEMONSTRAÇÃO • DADOS DE EXEMPLO</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_add_transaction">Adicionar novo lançamento financeiro</string>
+    <string name="cd_filter_period">Selecionar período de análise</string>
+    <string name="cd_period_locked">Período financeiro fechado</string>
+    <string name="cd_vehicle_icon">Módulo de veículos</string>
+    <string name="cd_adx_status">Status da camada de integração ADX</string>
+</resources>

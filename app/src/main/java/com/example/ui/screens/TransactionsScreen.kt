@@ -1,0 +1,449 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.local.TransactionEntity
+import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.PeriodStatus
+import com.example.domain.model.RecurrenceFrequency
+import com.example.domain.model.TransactionStatus
+import com.example.domain.model.TransactionType
+import com.example.domain.rules.FinancialRulesEngine
+import com.example.ui.components.CashFlowTimelineChart3D
+import com.example.ui.components.DebossedWellBox
+import com.example.ui.components.EngravedDivider
+import com.example.ui.components.EngravedLabel
+import com.example.ui.components.EngravedText
+import com.example.ui.components.FinancialTone
+import com.example.ui.components.JustifiedEngravedCurrency
+import com.example.ui.components.JustifiedKeyValueRow
+import com.example.ui.components.MetallicButton
+import com.example.ui.components.MetallicFilterChip
+import com.example.ui.components.MetallicSteelCard
+import com.example.ui.components.SteelAccent
+import com.example.ui.theme.LocalVexFinColors
+import com.example.ui.theme.NumericCompactStyle
+import com.example.ui.viewmodel.FinanceUiState
+
+private enum class TxTab(val label: String) {
+    ALL("Todos"),
+    INCOME("Receitas"),
+    EXPENSE("Despesas"),
+    CASH_FLOW("Fluxo de Caixa")
+}
+
+@Composable
+fun TransactionsScreen(
+    state: FinanceUiState,
+    onOpenNewTransaction: (TransactionType) -> Unit,
+    onSettleRemaining: (TransactionEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalVexFinColors.current
+    var selectedTab by remember { mutableStateOf(TxTab.ALL) }
+
+    val categoryMap = remember(state.categories) { state.categories.associateBy { it.id } }
+    val accountMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val lockedPeriodKeys = remember(state.periods) {
+        state.periods.filter { it.status != PeriodStatus.OPEN }.map { it.periodKey }.toSet()
+    }
+
+    val filteredTx = remember(state.transactions, selectedTab, state.periodFilter) {
+        val (rangeStart, rangeEnd) = state.periodFilter.resolveRange()
+        when (selectedTab) {
+            TxTab.ALL -> state.transactions
+            TxTab.INCOME -> state.transactions.filter { it.type == TransactionType.INCOME }
+            TxTab.EXPENSE -> state.transactions.filter { it.type == TransactionType.EXPENSE }
+            TxTab.CASH_FLOW -> state.transactions.filter {
+                it.status != TransactionStatus.CANCELLED &&
+                    it.effectiveAmountCents > 0L &&
+                    FinancialRulesEngine.effectiveDateMillis(it) in rangeStart..rangeEnd
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .testTag("transactions_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        EngravedLabel(
+                            text = "RECEITAS • DESPESAS • FLUXO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.telemetryCyan
+                        )
+                        EngravedText(
+                            text = "Lançamentos",
+                            style = MaterialTheme.typography.headlineLarge
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetallicButton(
+                            text = "+ Rec",
+                            tone = FinancialTone.POSITIVE,
+                            onClick = { onOpenNewTransaction(TransactionType.INCOME) },
+                            modifier = Modifier.testTag("tx_add_income_button")
+                        )
+                        MetallicButton(
+                            text = "+ Desp",
+                            tone = FinancialTone.NEGATIVE,
+                            onClick = { onOpenNewTransaction(TransactionType.EXPENSE) },
+                            modifier = Modifier.testTag("tx_add_expense_button")
+                        )
+                    }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TxTab.entries.forEach { tab ->
+                        MetallicFilterChip(
+                            label = tab.label,
+                            selected = selectedTab == tab,
+                            accentColor = when (tab) {
+                                TxTab.INCOME -> colors.incomeGreen
+                                TxTab.EXPENSE -> colors.expenseRed
+                                TxTab.CASH_FLOW -> colors.telemetryCyan
+                                TxTab.ALL -> colors.steelHighlight
+                            },
+                            onClick = { selectedTab = tab },
+                            modifier = Modifier.testTag("tx_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            item(key = "cashflow_tab_panel") {
+                AnimatedVisibility(
+                    visible = selectedTab == TxTab.CASH_FLOW,
+                    enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                        expandVertically(tween(260, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(160)) + shrinkVertically(tween(200))
+                ) {
+                    MetallicSteelCard(
+                        accent = SteelAccent.CYAN,
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        EngravedText(
+                            text = "Fluxo de Caixa Efetivo vs Projetado",
+                            style = MaterialTheme.typography.titleMedium,
+                            tone = FinancialTone.TELEMETRY
+                        )
+                        EngravedLabel(
+                            text = "Período: ${state.periodFilter.type.labelPt} • ${
+                                CurrencyFormatter.formatMonthLabel(
+                                    CurrencyFormatter.formatMonthKey(state.periodFilter.referenceMillis)
+                                )
+                            }",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        DebossedWellBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 12.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            JustifiedKeyValueRow(
+                                label = "Entradas efetivas",
+                                value = CurrencyFormatter.formatCents(state.summary.periodIncomeEffectiveCents),
+                                valueStyle = NumericCompactStyle,
+                                valueTone = FinancialTone.POSITIVE,
+                                glowValue = true
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            JustifiedKeyValueRow(
+                                label = "Saídas efetivas",
+                                value = CurrencyFormatter.formatCents(state.summary.periodExpenseEffectiveCents),
+                                valueStyle = NumericCompactStyle,
+                                valueTone = FinancialTone.NEGATIVE,
+                                glowValue = true
+                            )
+                            if (state.summary.reimbursementInflowsEffectiveCents > 0L) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                JustifiedKeyValueRow(
+                                    label = "Reembolsos (fluxo único)",
+                                    value = CurrencyFormatter.formatCents(state.summary.reimbursementInflowsEffectiveCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.TELEMETRY
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        CashFlowTimelineChart3D(points = state.summary.cashFlowTimeline)
+                    }
+                }
+            }
+
+            if (filteredTx.isEmpty()) {
+                item(key = "empty_tx") {
+                    MetallicSteelCard(
+                        modifier = Modifier.animateItem(),
+                        contentPadding = PaddingValues(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ReceiptLong,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            EngravedText(
+                                text = "Nenhum lançamento registrado",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            EngravedLabel(
+                                text = "Use os botões acima para registrar receitas ou despesas com suporte a recorrência, parcelamento e liquidação parcial.",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredTx, key = { it.id }) { tx ->
+                    val catName = categoryMap[tx.categoryId]?.name ?: "Categoria"
+                    val accName = accountMap[tx.accountId]?.name ?: "Conta"
+                    val periodKey = CurrencyFormatter.formatMonthKey(tx.competencyDateMillis)
+                    val isLocked = periodKey in lockedPeriodKeys
+                    Box(modifier = Modifier.animateItem()) {
+                        TransactionMetallicRow(
+                            tx = tx,
+                            categoryName = catName,
+                            accountName = accName,
+                            isPeriodLocked = isLocked,
+                            onSettleRemaining = { onSettleRemaining(tx) }
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(20.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun TransactionMetallicRow(
+    tx: TransactionEntity,
+    categoryName: String,
+    accountName: String,
+    isPeriodLocked: Boolean,
+    onSettleRemaining: () -> Unit
+) {
+    val colors = LocalVexFinColors.current
+    val accent = when (tx.type) {
+        TransactionType.INCOME -> SteelAccent.EMERALD
+        TransactionType.EXPENSE -> SteelAccent.CRIMSON
+        TransactionType.TRANSFER -> SteelAccent.CYAN
+    }
+    val tone = when (tx.type) {
+        TransactionType.INCOME -> FinancialTone.POSITIVE
+        TransactionType.EXPENSE -> FinancialTone.NEGATIVE
+        TransactionType.TRANSFER -> FinancialTone.TELEMETRY
+    }
+
+    val remaining = (tx.plannedAmountCents - tx.effectiveAmountCents).coerceAtLeast(0L)
+    val canSettle = remaining > 0L && tx.status != TransactionStatus.CANCELLED
+
+    MetallicSteelCard(
+        accent = accent,
+        cornerRadius = 16.dp,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    EngravedText(
+                        text = tx.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isPeriodLocked) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Período fechado",
+                            tint = colors.warningAmber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    if (tx.recurrence != RecurrenceFrequency.NONE) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Repeat,
+                            contentDescription = "Recorrente",
+                            tint = colors.telemetryCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                EngravedLabel(
+                    text = "$categoryName • $accountName • ${CurrencyFormatter.formatShortDate(tx.competencyDateMillis)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                val signedCents = if (tx.type == TransactionType.EXPENSE) -tx.plannedAmountCents else tx.plannedAmountCents
+                DebossedWellBox(
+                    modifier = Modifier.width(124.dp),
+                    cornerRadius = 10.dp,
+                    accent = accent,
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                ) {
+                    JustifiedEngravedCurrency(
+                        amountCents = signedCents,
+                        showPositiveSign = tx.type == TransactionType.INCOME,
+                        style = NumericCompactStyle,
+                        tone = tone,
+                        glowEnabled = true
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                StatusTagPill(status = tx.status)
+            }
+        }
+
+        if (tx.status == TransactionStatus.PARTIALLY_SETTLED || canSettle || !tx.reimbursementId.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    JustifiedKeyValueRow(
+                        label = "Efetivado",
+                        value = CurrencyFormatter.formatCents(tx.effectiveAmountCents),
+                        valueStyle = NumericCompactStyle,
+                        valueTone = tone
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    JustifiedKeyValueRow(
+                        label = "Previsto",
+                        value = CurrencyFormatter.formatCents(tx.plannedAmountCents),
+                        valueStyle = NumericCompactStyle,
+                        valueTone = FinancialTone.NEUTRAL
+                    )
+                    if (!tx.reimbursementId.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        EngravedLabel(
+                            text = "Vinculado a Reembolso (fluxo único)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.telemetryCyan
+                        )
+                    }
+                }
+                if (canSettle) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    MetallicButton(
+                        text = "Efetivar",
+                        icon = Icons.Default.CheckCircle,
+                        tone = tone,
+                        onClick = onSettleRemaining,
+                        modifier = Modifier.testTag("settle_tx_${tx.id.take(6)}")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusTagPill(status: TransactionStatus) {
+    val colors = LocalVexFinColors.current
+    val (label, bg, fg) = when (status) {
+        TransactionStatus.SETTLED -> Triple("EFETIVADO", colors.incomeGreenDim, colors.incomeGreen)
+        TransactionStatus.PARTIALLY_SETTLED -> Triple("PARCIAL", colors.warningAmberDim, colors.warningAmber)
+        TransactionStatus.DUE -> Triple("A VENCER", colors.expenseRedDim, colors.expenseRedBright)
+        TransactionStatus.PLANNED -> Triple("PREVISTO", colors.graphiteElevated, colors.textSecondary)
+        TransactionStatus.CANCELLED -> Triple("CANCELADO", colors.graphiteDeep, colors.textMuted)
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) {
+        EngravedLabel(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg
+        )
+    }
+}

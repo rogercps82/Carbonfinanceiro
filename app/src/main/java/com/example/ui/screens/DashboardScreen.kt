@@ -1,0 +1,791 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.EventRepeat
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.LayersClear
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.PeriodFilterType
+import com.example.domain.model.TransactionType
+import com.example.ui.components.AnimatedEngravedCurrency
+import com.example.ui.components.CashFlowTimelineChart3D
+import com.example.ui.components.CategoryDonutChart3D
+import com.example.ui.components.DebossedWellBox
+import com.example.ui.components.EngravedDivider
+import com.example.ui.components.EngravedLabel
+import com.example.ui.components.EngravedText
+import com.example.ui.components.FinancialTone
+import com.example.ui.components.JustifiedEngravedCurrency
+import com.example.ui.components.JustifiedKeyValueRow
+import com.example.ui.components.MetallicButton
+import com.example.ui.components.MetallicFilterChip
+import com.example.ui.components.MetallicSteelCard
+import com.example.ui.components.MonthlyEvolutionBarChart3D
+import com.example.ui.components.SteelAccent
+import com.example.ui.theme.LocalVexFinColors
+import com.example.ui.theme.NumericCompactStyle
+import com.example.ui.theme.NumericHeroStyle
+import com.example.ui.theme.NumericKpiStyle
+import com.example.ui.viewmodel.FinanceUiState
+
+@Composable
+fun DashboardScreen(
+    state: FinanceUiState,
+    onBackToHealthHome: () -> Unit,
+    onSelectPeriod: (PeriodFilterType) -> Unit,
+    onOpenCustomPeriod: () -> Unit,
+    onOpenNewTransaction: (TransactionType) -> Unit,
+    onOpenTransfer: () -> Unit,
+    onLoadDemo: () -> Unit,
+    onClearDemo: () -> Unit,
+    onNavigateToVehicles: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalVexFinColors.current
+    val summary = state.summary
+    var visible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        visible = true
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .widthIn(max = 760.dp)
+                .testTag("dashboard_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Header on Carbon Fiber background with quick return to SAÚDE FINANCEIRA
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val activeMonth = remember(state.periodFilter.referenceMillis) {
+                            CurrencyFormatter.formatMonthLabel(
+                                CurrencyFormatter.formatMonthKey(state.periodFilter.referenceMillis)
+                            ).uppercase()
+                        }
+                        EngravedLabel(
+                            text = "VEXFIN • PAINEL COMPLETO • $activeMonth",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.incomeGreen
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        EngravedText(
+                            text = stringResource(R.string.dashboard_title),
+                            style = MaterialTheme.typography.headlineLarge
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    MetallicFilterChip(
+                        label = "Saúde",
+                        selected = false,
+                        accentColor = colors.incomeGreen,
+                        onClick = onBackToHealthHome,
+                        modifier = Modifier.testTag("back_to_health_home_button")
+                    )
+                }
+            }
+
+            // Explicit Demo Identification Banner (ONLY shown when demo records exist)
+            if (summary.hasDemoData) {
+                item {
+                    MetallicSteelCard(
+                        accent = SteelAccent.AMBER,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Science,
+                                    contentDescription = null,
+                                    tint = colors.warningAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                EngravedText(
+                                    text = stringResource(R.string.demo_mode_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    tone = FinancialTone.WARNING
+                                )
+                            }
+                            MetallicFilterChip(
+                                label = "Limpar Demo",
+                                selected = true,
+                                accentColor = colors.warningAmber,
+                                onClick = onClearDemo,
+                                modifier = Modifier.testTag("clear_demo_button")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Period Filter Bar (Diário, Semanal, Mensal, Anual, Personalizado)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("period_filter_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PeriodFilterType.entries.forEach { period ->
+                        MetallicFilterChip(
+                            label = period.labelPt,
+                            selected = state.periodFilter.type == period,
+                            onClick = {
+                                if (period == PeriodFilterType.CUSTOM) {
+                                    onOpenCustomPeriod()
+                                } else {
+                                    onSelectPeriod(period)
+                                }
+                            },
+                            modifier = Modifier.testTag("period_chip_${period.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            // 1. HERO FLOATING BRUSHED STEEL CARD: Saldo Total Disponível inside recessed DebossedWellBox
+            item {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { 28 })
+                ) {
+                    val balanceAccent = if (summary.totalAvailableBalanceCents >= 0L) {
+                        SteelAccent.EMERALD
+                    } else {
+                        SteelAccent.CRIMSON
+                    }
+                    MetallicSteelCard(
+                        modifier = Modifier.testTag("hero_balance_card"),
+                        cornerRadius = 22.dp,
+                        accent = balanceAccent,
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountBalanceWallet,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                EngravedLabel(
+                                    text = stringResource(R.string.dashboard_total_balance),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            EngravedLabel(
+                                text = "${state.accounts.size} contas",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Main Balance carved inside a deep metallic baixo-relevo box
+                        DebossedWellBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 15.dp,
+                            accent = balanceAccent,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            AnimatedEngravedCurrency(
+                                amountCents = summary.totalAvailableBalanceCents,
+                                style = NumericHeroStyle,
+                                glowEnabled = true,
+                                modifier = Modifier.testTag("hero_balance_value")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Twin recessed baixo-relevo boxes for Effective vs Projected Result
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DebossedWellBox(
+                                modifier = Modifier.weight(1f),
+                                cornerRadius = 12.dp,
+                                accent = if (summary.financialResultEffectiveCents >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                EngravedLabel(
+                                    text = "RESULTADO EFETIVO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                JustifiedEngravedCurrency(
+                                    amountCents = summary.financialResultEffectiveCents,
+                                    showPositiveSign = true,
+                                    style = NumericCompactStyle,
+                                    tone = if (summary.financialResultEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                                    glowEnabled = true
+                                )
+                            }
+                            DebossedWellBox(
+                                modifier = Modifier.weight(1f),
+                                cornerRadius = 12.dp,
+                                accent = SteelAccent.NONE,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                EngravedLabel(
+                                    text = "RESULTADO PREVISTO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                JustifiedEngravedCurrency(
+                                    amountCents = summary.financialResultProjectedCents,
+                                    showPositiveSign = true,
+                                    style = NumericCompactStyle,
+                                    tone = FinancialTone.NEUTRAL,
+                                    glowEnabled = false
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        EngravedDivider()
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Few-tap quick actions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetallicButton(
+                                text = stringResource(R.string.action_add_income),
+                                icon = Icons.Default.Add,
+                                tone = FinancialTone.POSITIVE,
+                                onClick = { onOpenNewTransaction(TransactionType.INCOME) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_add_income_button")
+                            )
+                            MetallicButton(
+                                text = stringResource(R.string.action_add_expense),
+                                icon = Icons.Default.Remove,
+                                tone = FinancialTone.NEGATIVE,
+                                onClick = { onOpenNewTransaction(TransactionType.EXPENSE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_add_expense_button")
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        MetallicButton(
+                            text = "Transferência entre Contas",
+                            icon = Icons.AutoMirrored.Filled.CompareArrows,
+                            tone = FinancialTone.NEUTRAL,
+                            onClick = onOpenTransfer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_transfer_button")
+                        )
+                    }
+                }
+            }
+
+            // First-launch clean guidance card (no fake data injected automatically!)
+            if (state.accounts.isEmpty() && state.transactions.isEmpty()) {
+                item {
+                    MetallicSteelCard(
+                        accent = SteelAccent.CYAN,
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
+                        EngravedText(
+                            text = "Base Financeira Limpa e Independente",
+                            style = MaterialTheme.typography.titleMedium,
+                            tone = FinancialTone.TELEMETRY
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        DebossedWellBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 12.dp,
+                            accent = SteelAccent.CYAN,
+                            contentPadding = PaddingValues(12.dp)
+                        ) {
+                            EngravedLabel(
+                                text = "Nenhum dado fictício foi inserido como real. Cadastre sua primeira conta ou lançamento acima — ou ative o conjunto demonstrativo rotulado [DEMO] para explorar gráficos 3D, reembolsos e custos veiculares.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                maxLines = 4
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        MetallicButton(
+                            text = stringResource(R.string.action_load_demo),
+                            icon = Icons.Default.Science,
+                            tone = FinancialTone.TELEMETRY,
+                            onClick = onLoadDemo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("load_demo_button")
+                        )
+                    }
+                }
+            }
+
+            // 2 & 3. Receitas & Despesas do Período (each inside carved DebossedWellBox!)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    KpiSteelTile(
+                        title = "RECEITAS",
+                        amountCents = summary.periodIncomeEffectiveCents,
+                        subtitleLabel = "Previsto",
+                        subtitleValue = CurrencyFormatter.formatCents(summary.periodIncomePlannedCents),
+                        icon = Icons.AutoMirrored.Filled.TrendingUp,
+                        accent = SteelAccent.EMERALD,
+                        tone = FinancialTone.POSITIVE,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_income_card")
+                    )
+                    KpiSteelTile(
+                        title = "DESPESAS",
+                        amountCents = summary.periodExpenseEffectiveCents,
+                        subtitleLabel = "Previsto",
+                        subtitleValue = CurrencyFormatter.formatCents(summary.periodExpensePlannedCents),
+                        icon = Icons.AutoMirrored.Filled.TrendingDown,
+                        accent = SteelAccent.CRIMSON,
+                        tone = FinancialTone.NEGATIVE,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_expense_card")
+                    )
+                }
+            }
+
+            // 4, 5 & 6. Contas a Pagar & Contas a Receber
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    KpiSteelTile(
+                        title = "A PAGAR",
+                        amountCents = summary.accountsPayableCents,
+                        subtitleLabel = "Em aberto",
+                        subtitleValue = null,
+                        icon = Icons.Default.Schedule,
+                        accent = SteelAccent.CRIMSON,
+                        tone = if (summary.accountsPayableCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_payable_card")
+                    )
+                    KpiSteelTile(
+                        title = "A RECEBER",
+                        amountCents = summary.accountsReceivableCents,
+                        subtitleLabel = "Pendentes",
+                        subtitleValue = null,
+                        icon = Icons.Default.ReceiptLong,
+                        accent = SteelAccent.EMERALD,
+                        tone = if (summary.accountsReceivableCents > 0L) FinancialTone.POSITIVE else FinancialTone.NEUTRAL,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_receivable_card")
+                    )
+                }
+            }
+
+            // 7. Despesas por Categoria (3D Donut Chart inside recessed carbon-fiber instrument display)
+            item {
+                MetallicSteelCard(
+                    modifier = Modifier.testTag("chart_category_card"),
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    SectionPlateHeader(
+                        title = stringResource(R.string.dashboard_category_breakdown),
+                        subtitle = "Proporção visual do período",
+                        icon = Icons.Default.LayersClear
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 15.dp,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        CategoryDonutChart3D(items = summary.expensesByCategory)
+                    }
+                }
+            }
+
+            // 8. Evolução Financeira Mensal (3D Grouped Bar Chart inside recessed baixo-relevo display)
+            item {
+                MetallicSteelCard(
+                    modifier = Modifier.testTag("chart_evolution_card"),
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionPlateHeader(
+                            title = stringResource(R.string.dashboard_monthly_evolution),
+                            subtitle = "Últimos 6 meses",
+                            icon = Icons.Default.EventRepeat
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LegendDot(label = "Rec", color = colors.incomeGreen)
+                            LegendDot(label = "Desp", color = colors.expenseRed)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 15.dp,
+                        contentPadding = PaddingValues(12.dp)
+                    ) {
+                        MonthlyEvolutionBarChart3D(points = summary.monthlyEvolution)
+                    }
+                }
+            }
+
+            // 9. Fluxo de Caixa & Projeção (inside recessed baixo-relevo display)
+            item {
+                MetallicSteelCard(
+                    modifier = Modifier.testTag("chart_cashflow_card"),
+                    accent = SteelAccent.CYAN,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    SectionPlateHeader(
+                        title = stringResource(R.string.dashboard_cash_flow),
+                        subtitle = "Saldo inicial, efetivo e projeção futura",
+                        icon = Icons.Default.Insights
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 15.dp,
+                        accent = SteelAccent.CYAN,
+                        contentPadding = PaddingValues(12.dp)
+                    ) {
+                        CashFlowTimelineChart3D(points = summary.cashFlowTimeline)
+                    }
+                }
+            }
+
+            // 10. Indicadores de Desempenho + Resumo Veicular & Reembolsos (all inside recessed DebossedWellBox!)
+            item {
+                MetallicSteelCard(
+                    modifier = Modifier.testTag("kpi_performance_card"),
+                    contentPadding = PaddingValues(18.dp),
+                    onClick = onNavigateToVehicles
+                ) {
+                    SectionPlateHeader(
+                        title = stringResource(R.string.dashboard_performance),
+                        subtitle = "Eficiência financeira e custos veiculares",
+                        icon = Icons.Default.DirectionsCar
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PerformanceMetricCell(
+                            label = "POUPANÇA",
+                            value = String.format("%.1f%%", summary.savingsRatePercent),
+                            tone = if (summary.savingsRatePercent >= 15f) FinancialTone.POSITIVE else FinancialTone.WARNING,
+                            accent = if (summary.savingsRatePercent >= 15f) SteelAccent.EMERALD else SteelAccent.AMBER,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PerformanceMetricCell(
+                            label = "COMPROMET.",
+                            value = String.format("%.1f%%", summary.commitmentRatioPercent),
+                            tone = if (summary.commitmentRatioPercent <= 75f) FinancialTone.NEUTRAL else FinancialTone.NEGATIVE,
+                            accent = if (summary.commitmentRatioPercent <= 75f) SteelAccent.NONE else SteelAccent.CRIMSON,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PerformanceMetricCell(
+                            label = "CUSTO / KM",
+                            value = if (summary.vehicleCostPerKmCents > 0L) {
+                                "${CurrencyFormatter.formatCents(summary.vehicleCostPerKmCents)}/km"
+                            } else {
+                                "—"
+                            },
+                            tone = FinancialTone.TELEMETRY,
+                            accent = SteelAccent.CYAN,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 13.dp,
+                        accent = SteelAccent.AMBER,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            EngravedLabel(
+                                text = "REEMBOLSOS PENDENTES (SEPARADOS)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            EngravedLabel(
+                                text = "Veículos →",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.telemetryCyan
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        JustifiedEngravedCurrency(
+                            amountCents = summary.reimbursementsPendingDueCents,
+                            style = NumericCompactStyle,
+                            tone = FinancialTone.WARNING,
+                            glowEnabled = true
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(20.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun KpiSteelTile(
+    title: String,
+    amountCents: Long,
+    subtitleLabel: String,
+    subtitleValue: String?,
+    icon: ImageVector,
+    accent: SteelAccent,
+    tone: FinancialTone,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalVexFinColors.current
+    MetallicSteelCard(
+        modifier = modifier,
+        cornerRadius = 18.dp,
+        accent = accent,
+        contentPadding = PaddingValues(13.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            EngravedLabel(
+                text = title,
+                style = MaterialTheme.typography.labelSmall
+            )
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = when (tone) {
+                    FinancialTone.POSITIVE -> colors.incomeGreen
+                    FinancialTone.NEGATIVE -> colors.expenseRed
+                    else -> colors.textSecondary
+                },
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 12.dp,
+            accent = accent,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+        ) {
+            AnimatedEngravedCurrency(
+                amountCents = amountCents,
+                style = NumericKpiStyle,
+                tone = tone,
+                glowEnabled = true,
+                justified = true
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            if (subtitleValue != null) {
+                JustifiedKeyValueRow(
+                    label = subtitleLabel,
+                    value = subtitleValue,
+                    labelStyle = MaterialTheme.typography.labelSmall,
+                    valueStyle = MaterialTheme.typography.labelSmall,
+                    labelColor = colors.textMuted,
+                    valueTone = FinancialTone.NEUTRAL
+                )
+            } else {
+                EngravedLabel(
+                    text = subtitleLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionPlateHeader(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalVexFinColors.current
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.steelHighlight,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column {
+            EngravedText(
+                text = title,
+                style = MaterialTheme.typography.titleMedium
+            )
+            EngravedLabel(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(color)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        EngravedLabel(text = label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun PerformanceMetricCell(
+    label: String,
+    value: String,
+    tone: FinancialTone,
+    accent: SteelAccent,
+    modifier: Modifier = Modifier
+) {
+    DebossedWellBox(
+        modifier = modifier,
+        cornerRadius = 12.dp,
+        accent = accent,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+    ) {
+        EngravedLabel(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        EngravedText(
+            text = value,
+            style = NumericCompactStyle,
+            tone = tone,
+            glowEnabled = tone != FinancialTone.NEUTRAL,
+            textAlign = TextAlign.End,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}

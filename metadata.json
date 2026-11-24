@@ -1,0 +1,6 @@
+{
+  "name": "VexFin",
+  "description": "Controle financeiro pessoal e gestão inteligente de custos veiculares com acabamento metálico premium e preparo para integração ADX.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

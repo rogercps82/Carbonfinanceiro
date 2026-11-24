@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Strictly scoped temporary directory for PDF/CSV financial report sharing -->
+    <cache-path
+        name="vexfin_exports"
+        path="exports/" />
+    <!-- Strictly scoped temporary directory for ADX 1.0 signed receipt sharing (separate from financial reports) -->
+    <cache-path
+        name="vexfin_adx_receipts"
+        path="adx_receipts/" />
+</paths>
