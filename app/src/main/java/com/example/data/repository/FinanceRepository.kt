@@ -143,6 +143,15 @@ class FinanceRepository(
     fun getVexFinReceiverKeyFingerprint(): String =
         AdxCryptoSecurity.publicKeyFingerprint(adxTrustStore.getReceiverPublicKey())
 
+    fun getVexFinReceiverFullFingerprintSha256(): String =
+        AdxCryptoSecurity.formattedPublicKeyFingerprintSha256(adxTrustStore.getReceiverPublicKey())
+
+    fun getVexFinReceiverPublicKeyPem(): String =
+        AdxCryptoSecurity.encodePublicKeyPem(adxTrustStore.getReceiverPublicKey())
+
+    fun getVexFinIdentityShareText(): String =
+        AdxCryptoSecurity.formatIdentityShareText("VexFin", adxTrustStore.getReceiverPublicKey())
+
     /**
      * Initializes only structural categories (no fictitious accounts or fake transactions).
      */

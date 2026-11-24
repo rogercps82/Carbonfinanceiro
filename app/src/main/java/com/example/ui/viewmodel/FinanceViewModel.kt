@@ -56,7 +56,10 @@ data class AdxReceiverUiState(
     val isError: Boolean = false,
     val trustedAutovexFingerprint: String? = null,
     val vexFinKeyFingerprint: String = "",
-    val vexFinPublicKeyBase64: String = ""
+    val vexFinPublicKeyBase64: String = "",
+    val vexFinFullFingerprintSha256: String = "",
+    val vexFinPublicKeyPem: String = "",
+    val vexFinIdentityShareText: String = ""
 )
 
 data class PendingPeriodConflict(
@@ -98,7 +101,10 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         AdxReceiverUiState(
             trustedAutovexFingerprint = repository.getTrustedAutovexKeyFingerprint(),
             vexFinKeyFingerprint = try { repository.getVexFinReceiverKeyFingerprint() } catch (_: Exception) { "KEYSTORE" },
-            vexFinPublicKeyBase64 = try { repository.getVexFinReceiverPublicKeyBase64() } catch (_: Exception) { "" }
+            vexFinPublicKeyBase64 = try { repository.getVexFinReceiverPublicKeyBase64() } catch (_: Exception) { "" },
+            vexFinFullFingerprintSha256 = try { repository.getVexFinReceiverFullFingerprintSha256() } catch (_: Exception) { "" },
+            vexFinPublicKeyPem = try { repository.getVexFinReceiverPublicKeyPem() } catch (_: Exception) { "" },
+            vexFinIdentityShareText = try { repository.getVexFinIdentityShareText() } catch (_: Exception) { "" }
         )
     )
     val adxReceiverState: StateFlow<AdxReceiverUiState> = _adxReceiverState.asStateFlow()

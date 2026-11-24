@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -39,12 +42,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.integration.adx.AdxAuthenticityStatus
+import com.example.integration.adx.AdxCryptoSecurity
 import com.example.integration.adx.AdxDiagnosticPreview
 import com.example.integration.adx.AdxReceiptItemOutcomeV1
 import com.example.integration.adx.AdxReceiptStatusV1
@@ -426,14 +433,45 @@ fun AdxImportDialog(
 fun AdxTrustPairingDialog(
     vexFinPublicKeyBase64: String,
     vexFinFingerprint: String,
+    vexFinFullFingerprintSha256: String = "",
+    vexFinPublicKeyPem: String = "",
+    vexFinIdentityShareText: String = "",
     trustedAutovexFingerprint: String?,
     onDismiss: () -> Unit,
     onSaveAutovexPublicKey: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var autovexKeyInput by remember { mutableStateOf("") }
-    var copiedNotice by remember { mutableStateOf(false) }
+    var copiedPubkeyNotice by remember { mutableStateOf(false) }
+    var copiedFpNotice by remember { mutableStateOf(false) }
+
+    val displayFingerprint = if (vexFinFullFingerprintSha256.isNotBlank()) {
+        vexFinFullFingerprintSha256
+    } else if (vexFinPublicKeyBase64.isNotBlank()) {
+        try {
+            val pub = AdxCryptoSecurity.decodePublicKeyFromBase64OrPem(vexFinPublicKeyBase64)
+            AdxCryptoSecurity.formattedPublicKeyFingerprintSha256(pub)
+        } catch (_: Exception) {
+            vexFinFingerprint
+        }
+    } else {
+        vexFinFingerprint
+    }
+
+    val displayShareText = if (vexFinIdentityShareText.isNotBlank()) {
+        vexFinIdentityShareText
+    } else if (vexFinPublicKeyBase64.isNotBlank()) {
+        try {
+            val pub = AdxCryptoSecurity.decodePublicKeyFromBase64OrPem(vexFinPublicKeyBase64)
+            AdxCryptoSecurity.formatIdentityShareText("VexFin", pub)
+        } catch (_: Exception) {
+            "=== IDENTIDADE CRIPTOGRÁFICA VEXFIN (ADX 1.0) ===\nDispositivo/Aplicativo: VexFin\nAlgoritmo: ECDSA P-256 (secp256r1)\nFingerprint SHA-256:\n$displayFingerprint\n\nChave Pública (SPKI Base64):\n$vexFinPublicKeyBase64"
+        }
+    } else {
+        "=== IDENTIDADE CRIPTOGRÁFICA VEXFIN (ADX 1.0) ===\nDispositivo/Aplicativo: VexFin\nAlgoritmo: ECDSA P-256 (secp256r1)\nFingerprint SHA-256:\n$displayFingerprint"
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -474,35 +512,138 @@ fun AdxTrustPairingDialog(
                     }
                 }
 
-                // VexFin Keystore Public Key info
+                // SEÇÃO: IDENTIDADE CRIPTOGRÁFICA VEXFIN
                 DebossedWellBox(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vexfin_crypto_identity_section"),
                     cornerRadius = 14.dp,
                     accent = SteelAccent.CYAN,
                     contentPadding = PaddingValues(12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         EngravedLabel(
-                            text = "CHAVE PÚBLICA DO VEXFIN (ANDROID KEYSTORE)",
+                            text = "IDENTIDADE CRIPTOGRÁFICA VEXFIN",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.telemetryCyan
                         )
-                        JustifiedKeyValueRow("Fingerprint VexFin", vexFinFingerprint, valueStyle = NumericCompactStyle, valueTone = FinancialTone.POSITIVE)
+
+                        JustifiedKeyValueRow(
+                            label = "Dispositivo / Aplicativo",
+                            value = "VexFin",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+
+                        JustifiedKeyValueRow(
+                            label = "Algoritmo",
+                            value = "ECDSA P-256",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.TELEMETRY
+                        )
+
+                        // Fingerprint SHA-256 em hexadecimal com separadores
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            EngravedLabel(
+                                text = "FINGERPRINT SHA-256 (HEXADECIMAL)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.steelHighlight
+                            )
+                            SelectionContainer {
+                                Text(
+                                    text = displayFingerprint.ifBlank { "Não inicializado" },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.telemetryCyan,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("vexfin_fingerprint_text")
+                                )
+                            }
+                        }
+
+                        // Chave pública em SPKI Base64
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            EngravedLabel(
+                                text = "CHAVE PÚBLICA (SPKI BASE64)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.steelHighlight
+                            )
+                            SelectionContainer {
+                                Text(
+                                    text = vexFinPublicKeyBase64.ifBlank { "Chave indisponível" },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 4,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("vexfin_pubkey_spki_base64_text")
+                                )
+                            }
+                        }
+
                         EngravedLabel(
-                            text = "Compartilhe esta chave pública com o AUTOVEX 2.0 para validação dos recibos assinados pelo VexFin.",
+                            text = "Cadastre este fingerprint e chave pública no transmissor AUTOVEX 2.0 para autenticar os recibos assinados pelo VexFin.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textMuted,
-                            maxLines = 2
+                            maxLines = 3
                         )
+
+                        // Botões de ação solicitados
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetallicButton(
+                                text = if (copiedPubkeyNotice) "Copiada!" else "Copiar Chave Pública",
+                                icon = Icons.Default.Key,
+                                tone = FinancialTone.TELEMETRY,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(vexFinPublicKeyBase64))
+                                    copiedPubkeyNotice = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("btn_copy_vexfin_pubkey")
+                            )
+
+                            MetallicButton(
+                                text = if (copiedFpNotice) "Copiado!" else "Copiar Fingerprint",
+                                icon = Icons.Default.Fingerprint,
+                                tone = FinancialTone.TELEMETRY,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(displayFingerprint))
+                                    copiedFpNotice = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("btn_copy_vexfin_fingerprint")
+                            )
+                        }
+
+                        // Botão COMPARTILHAR IDENTIDADE
                         MetallicButton(
-                            text = if (copiedNotice) "Chave Pública Copiada" else "Copiar Chave Pública VexFin",
-                            icon = Icons.Default.Key,
-                            tone = FinancialTone.TELEMETRY,
+                            text = "Compartilhar Identidade",
+                            icon = Icons.Default.Share,
+                            tone = FinancialTone.POSITIVE,
                             onClick = {
-                                clipboard.setText(AnnotatedString(vexFinPublicKeyBase64))
-                                copiedNotice = true
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    putExtra(Intent.EXTRA_TEXT, displayShareText)
+                                    putExtra(Intent.EXTRA_TITLE, "Identidade Criptográfica VexFin (ADX 1.0)")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Identidade Criptográfica VexFin - ECDSA P-256")
+                                    type = "text/plain"
+                                }
+                                val shareIntent = Intent.createChooser(sendIntent, "Compartilhar Identidade VexFin via:")
+                                shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(shareIntent)
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_share_vexfin_identity")
                         )
                     }
                 }

@@ -1086,6 +1086,9 @@ fun ReportsAdxScreen(
             AdxTrustPairingDialog(
                 vexFinPublicKeyBase64 = adxReceiverState.vexFinPublicKeyBase64,
                 vexFinFingerprint = adxReceiverState.vexFinKeyFingerprint,
+                vexFinFullFingerprintSha256 = adxReceiverState.vexFinFullFingerprintSha256,
+                vexFinPublicKeyPem = adxReceiverState.vexFinPublicKeyPem,
+                vexFinIdentityShareText = adxReceiverState.vexFinIdentityShareText,
                 trustedAutovexFingerprint = adxReceiverState.trustedAutovexFingerprint,
                 onDismiss = { showAdxPairingDialog = false },
                 onSaveAutovexPublicKey = { keyText ->

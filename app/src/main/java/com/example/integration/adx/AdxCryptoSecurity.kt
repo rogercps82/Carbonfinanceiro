@@ -89,6 +89,52 @@ object AdxCryptoSecurity {
     fun publicKeyFingerprint(publicKey: PublicKey): String =
         sha256Hex(publicKey.encoded).take(16).uppercase()
 
+    /**
+     * Computes full 64-char uppercase SHA-256 hex digest of the public key's ASN.1 DER/SPKI encoding.
+     */
+    fun fullPublicKeyFingerprintSha256(publicKey: PublicKey): String =
+        sha256Hex(publicKey.encoded).uppercase()
+
+    /**
+     * Formats full SHA-256 fingerprint with colon separators (XX:XX:XX:...:XX) for visual verification.
+     */
+    fun formattedPublicKeyFingerprintSha256(publicKey: PublicKey): String =
+        fullPublicKeyFingerprintSha256(publicKey).chunked(2).joinToString(":")
+
+    /**
+     * Formats public key in standard RFC 7468 PEM format.
+     */
+    fun encodePublicKeyPem(publicKey: PublicKey): String {
+        val b64 = encodePublicKeyBase64(publicKey)
+        return buildString {
+            append("-----BEGIN PUBLIC KEY-----\n")
+            b64.chunked(64).forEach { append(it).append('\n') }
+            append("-----END PUBLIC KEY-----")
+        }
+    }
+
+    /**
+     * Formats complete cryptographic identity payload ready for sharing with AUTOVEX 2.0.
+     */
+    fun formatIdentityShareText(
+        appName: String = "VexFin",
+        publicKey: PublicKey
+    ): String {
+        val formattedFp = formattedPublicKeyFingerprintSha256(publicKey)
+        val rawFp = fullPublicKeyFingerprintSha256(publicKey)
+        val spkiB64 = encodePublicKeyBase64(publicKey)
+        val pem = encodePublicKeyPem(publicKey)
+        return buildString {
+            append("=== IDENTIDADE CRIPTOGRÁFICA ").append(appName.uppercase()).append(" (ADX 1.0) ===\n")
+            append("Dispositivo/Aplicativo: ").append(appName).append("\n")
+            append("Algoritmo: ECDSA P-256 (secp256r1)\n")
+            append("Fingerprint SHA-256 (Hex Formatado):\n").append(formattedFp).append("\n\n")
+            append("Fingerprint SHA-256 (Raw Hex):\n").append(rawFp).append("\n\n")
+            append("Chave Pública (SPKI Base64):\n").append(spkiB64).append("\n\n")
+            append("Chave Pública (PEM):\n").append(pem).append("\n")
+        }
+    }
+
     fun decodePublicKeyFromBase64OrPem(raw: String): PublicKey {
         val cleaned = raw
             .replace("-----BEGIN PUBLIC KEY-----", "")
