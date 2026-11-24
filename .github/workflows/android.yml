@@ -1,0 +1,127 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & Test VexFin Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 1. Verify Project Structure
+        run: |
+          echo "=== Verifying Project Structure ==="
+          ls -la
+          echo "Checking essential configuration files..."
+          test -f "settings.gradle.kts" || { echo "ERROR: settings.gradle.kts not found"; exit 1; }
+          test -f "build.gradle.kts" || { echo "ERROR: build.gradle.kts not found"; exit 1; }
+          test -f "app/build.gradle.kts" || { echo "ERROR: app/build.gradle.kts not found"; exit 1; }
+          test -f "gradle/wrapper/gradle-wrapper.properties" || { echo "ERROR: gradle-wrapper.properties not found"; exit 1; }
+          test -d "app/src/main" || { echo "ERROR: app/src/main directory not found"; exit 1; }
+          echo "Project structure verified successfully."
+
+      - name: 2. Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: 3. Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 4. Install Required Android SDK Components
+        run: |
+          echo "Accepting Android SDK licenses..."
+          yes | sdkmanager --licenses || true
+          echo "Installing API 36.1 platform, API 36 platform, and Build-Tools 36.0.0..."
+          sdkmanager --install "platforms;android-36.1" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: 5. Prepare Environment Configuration and Keystore
+        run: |
+          # 1. Provide local.properties pointing to SDK
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+
+          # 2. Provide .env for Secrets Gradle Plugin if not already present
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
+          fi
+
+          # 3. Provide debug.keystore required by signingConfigs.debugConfig
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64..."
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            echo "Generating fallback debug.keystore..."
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: 6. Set up Gradle with Cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+          cache-read-only: false
+
+      - name: 7. Validate Gradle Wrapper and Permissions
+        run: |
+          echo "=== Validating gradlew ==="
+          if [ ! -f "./gradlew" ]; then
+            echo "WARNING: ./gradlew script not present. Attempting generation from wrapper properties..."
+            if command -v gradle > /dev/null 2>&1; then
+              gradle wrapper
+            else
+              echo "ERROR: Neither ./gradlew nor system gradle is available to run build."
+              exit 1
+            fi
+          fi
+          chmod +x ./gradlew
+          ls -la ./gradlew
+          ./gradlew --version
+
+      - name: 8. Run Unit Tests (./gradlew test)
+        run: ./gradlew test --stacktrace
+
+      - name: 9. Compile Debug APK (./gradlew assembleDebug)
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: 10. Publish Test Reports Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 11. Publish Debug APK Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vexfin-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error
