@@ -30,6 +30,7 @@ import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.TripMode
+import com.example.domain.model.VehicleCostType
 import com.example.integration.adx.AdxAuthenticityStatus
 import com.example.integration.adx.AdxCanonicalJson
 import com.example.integration.adx.AdxCryptoSecurity
@@ -1740,6 +1741,355 @@ class AdxReceiverV1Test {
         assertEquals(AdxReceiptStatusV1.CONFLICT_PENDING, rReconciled.overallStatus)
         assertEquals(1, rReconciled.conflictCount)
         assertEquals(2, h.receiverDao.conflicts.size)
+        assertTrue(h.txDao.items.isEmpty())
+    }
+
+    // ============================================================================================
+    // 27. AUTOVEX 2.0 Reimbursements: 8 KM + 6 Tolls recognized as Contas a Receber, zero cash flow impact,
+    //     13 individual tolls preserved without duplication, and idempotent replay
+    // ============================================================================================
+    @Test
+    fun test27_autovexReimbursements_8KmAnd6Tolls_rightsToReceiveWithZeroCashInflowAndIdempotency() = runTest {
+        val h = TestHarness()
+        val dt = dateMillis(2026, Calendar.APRIL, 10)
+
+        fun uuid(prefix: Int, idx: Int): String =
+            String.format(java.util.Locale.US, "%08d-0000-4000-8000-%012d", prefix, idx)
+
+        val vehicleUuid = uuid(1, 1)
+
+        // 8 WORK trips
+        val tripUuids = (1..8).map { uuid(10, it) }
+        val tripRecords = tripUuids.mapIndexed { i, tripUuid ->
+            recordObj(tripUuid, (10 + i).toLong(), dataFields = mapOf(
+                "vehicleUuid" to AdxJsonValue.Str(vehicleUuid),
+                "tripMode" to AdxJsonValue.Str("WORK"),
+                "distanceKm" to AdxJsonValue.Num("100.0"),
+                "routeLabel" to AdxJsonValue.Str("Viagem Trabalho ${i + 1}"),
+                "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+            ))
+        }
+
+        // 13 Tolls distributed across the first 6 trips: [2, 4, 2, 3, 1, 1]
+        val tollsPerTrip = listOf(2, 4, 2, 3, 1, 1)
+        val tollAmounts = listOf(1500L, 1200L, 1000L, 1000L, 1000L, 1000L, 2000L, 1500L, 800L, 900L, 1000L, 1300L, 2200L)
+        val tollUuids = (1..13).map { uuid(20, it) }
+        val tollRecords = tollUuids.mapIndexed { i, tollUuid ->
+            recordObj(tollUuid, (20 + i).toLong(), dataFields = mapOf(
+                "vehicleUuid" to AdxJsonValue.Str(vehicleUuid),
+                "amountCents" to AdxJsonValue.Num(tollAmounts[i].toString()),
+                "plazaName" to AdxJsonValue.Str("Pedágio ${i + 1}"),
+                "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+            ))
+        }
+
+        // 8 KM Revenue Entries
+        val revKmUuids = (1..8).map { uuid(30, it) }
+        val revKmRecords = revKmUuids.mapIndexed { i, revUuid ->
+            recordObj(revUuid, (40 + i).toLong(), dataFields = mapOf(
+                "vehicleUuid" to AdxJsonValue.Str(vehicleUuid),
+                "amountCents" to AdxJsonValue.Num("14500"),
+                "description" to AdxJsonValue.Str("Reembolso KM Viagem ${i + 1}"),
+                "status" to AdxJsonValue.Str("PENDING"),
+                "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+            ))
+        }
+
+        // 6 Toll Revenue Entries (one per trip with tolls)
+        var tollOffset = 0
+        val revTollUuids = (1..6).map { uuid(50, it) }
+        val revTollAmounts = mutableListOf<Long>()
+        val revTollRecords = revTollUuids.mapIndexed { i, revUuid ->
+            val count = tollsPerTrip[i]
+            val tripTollSum = (tollOffset until tollOffset + count).sumOf { tollAmounts[it] }
+            tollOffset += count
+            revTollAmounts.add(tripTollSum)
+            recordObj(revUuid, (50 + i).toLong(), dataFields = mapOf(
+                "vehicleUuid" to AdxJsonValue.Str(vehicleUuid),
+                "amountCents" to AdxJsonValue.Num(tripTollSum.toString()),
+                "description" to AdxJsonValue.Str("Reembolso Pedágios Viagem ${i + 1}"),
+                "status" to AdxJsonValue.Str("PENDING"),
+                "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+            ))
+        }
+
+        // Build links
+        val links = mutableListOf<AdxJsonValue.Obj>()
+        var linkCounter = 1
+
+        fun addLink(srcType: String, srcUuid: String, tgtType: String, tgtUuid: String, rel: String) {
+            links.add(AdxJsonValue.Obj(linkedMapOf(
+                "linkUuid" to AdxJsonValue.Str(uuid(90, linkCounter++)),
+                "sourceEntityType" to AdxJsonValue.Str(srcType),
+                "sourceSyncUuid" to AdxJsonValue.Str(srcUuid),
+                "targetEntityType" to AdxJsonValue.Str(tgtType),
+                "targetSyncUuid" to AdxJsonValue.Str(tgtUuid),
+                "relationType" to AdxJsonValue.Str(rel)
+            )))
+        }
+
+        // 8 KM links: trip -> rev (km_reimbursement_revenue) & rev -> trip (derived_from_trip)
+        tripUuids.forEachIndexed { i, tripUuid ->
+            addLink("trip_entries", tripUuid, "revenue_entries", revKmUuids[i], "KM_REIMBURSEMENT_REVENUE")
+            addLink("revenue_entries", revKmUuids[i], "trip_entries", tripUuid, "DERIVED_FROM_TRIP")
+            addLink("trip_entries", tripUuid, "vehicles", vehicleUuid, "BELONGS_TO_VEHICLE")
+            addLink("revenue_entries", revKmUuids[i], "vehicles", vehicleUuid, "BELONGS_TO_VEHICLE")
+        }
+
+        // 13 Toll links: toll -> trip (associated_with_trip)
+        var tollIdx = 0
+        tollsPerTrip.forEachIndexed { tripIdx, count ->
+            val tripUuid = tripUuids[tripIdx]
+            repeat(count) {
+                val tollUuid = tollUuids[tollIdx++]
+                addLink("toll_entries", tollUuid, "trip_entries", tripUuid, "ASSOCIATED_WITH_TRIP")
+                addLink("toll_entries", tollUuid, "vehicles", vehicleUuid, "BELONGS_TO_VEHICLE")
+            }
+        }
+
+        // 6 Toll Revenue links: rev -> trip (derived_from_trip)
+        revTollUuids.forEachIndexed { i, revUuid ->
+            val tripUuid = tripUuids[i]
+            addLink("revenue_entries", revUuid, "trip_entries", tripUuid, "DERIVED_FROM_TRIP")
+            addLink("revenue_entries", revUuid, "vehicles", vehicleUuid, "BELONGS_TO_VEHICLE")
+        }
+
+        val pkgBytes = buildAdxPackageBytes(
+            packageId = "PKG-AUTOVEX-FULL-REIMB",
+            syncType = AdxSyncType.FULL,
+            entitiesByType = mapOf(
+                "vehicles" to listOf(
+                    recordObj(vehicleUuid, 1, dataFields = mapOf(
+                        "name" to AdxJsonValue.Str("Tracker Premier"),
+                        "plate" to AdxJsonValue.Str("ABC1D23"),
+                        "ratePerKmCents" to AdxJsonValue.Num("145")
+                    ))
+                ),
+                "toll_entries" to tollRecords,
+                "trip_entries" to tripRecords,
+                "revenue_entries" to revKmRecords + revTollRecords
+            ),
+            links = links,
+            signerKeyPair = h.senderKeyPair
+        )
+
+        val parsed = (AdxPackageReader.readAndValidateBytes(pkgBytes, h.trustStore) as AdxPackageReader.ReadOutcome.Parsed).pkg
+        val receipt = h.engine.processPackage(parsed, dryRun = false)
+
+        assertEquals(AdxReceiptStatusV1.ACCEPTED, receipt.overallStatus)
+
+        // 1. All 14 revenue entries are accepted
+        val revConfirmations = receipt.itemConfirmations.filter { it.entityType == "revenue_entries" }
+        assertEquals(14, revConfirmations.size)
+        assertTrue(revConfirmations.all { it.outcome == AdxReceiptItemOutcomeV1.ACCEPTED })
+
+        // 2. Exactly 14 reimbursements exist in database (8 KM + 6 Tolls)
+        assertEquals(14, h.reimbDao.items.size)
+        val kmReimbs = h.reimbDao.items.values.filter { it.distanceKm > 0.0 }
+        val tollReimbs = h.reimbDao.items.values.filter { it.distanceKm == 0.0 }
+        assertEquals("Devem existir exatamente 8 reembolsos de KM", 8, kmReimbs.size)
+        assertEquals("Devem existir exatamente 6 reembolsos de Pedágio", 6, tollReimbs.size)
+
+        // 3. All 14 reimbursements are rights to receive without received amount
+        kmReimbs.forEach { reimb ->
+            assertEquals(ReimbursementStatus.PENDING_DUE, reimb.status)
+            assertEquals(14500L, reimb.amountDueCents)
+            assertEquals(0L, reimb.amountReceivedCents)
+            assertNull(reimb.linkedCashFlowTransactionId)
+        }
+        tollReimbs.forEachIndexed { i, reimb ->
+            assertEquals(ReimbursementStatus.PENDING_DUE, reimb.status)
+            assertEquals(revTollAmounts[i], reimb.amountDueCents)
+            assertEquals(0L, reimb.amountReceivedCents)
+            assertNull(reimb.linkedCashFlowTransactionId)
+        }
+
+        // 4. 13 individual tolls are preserved without duplication
+        val tollEvents = h.vehicleDao.events.values.filter { it.costType == VehicleCostType.TOLL }
+        assertEquals(13, tollEvents.size)
+
+        // 5. Zero cash flow income created (no effective amount on unpaid receivables)
+        val incomeTxs = h.txDao.items.values.filter { it.type == TransactionType.INCOME }
+        assertEquals(0, incomeTxs.size)
+        val expenseTxs = h.txDao.items.values.filter { it.type == TransactionType.EXPENSE }
+        assertEquals(13, expenseTxs.size) // Only original toll expenses at plazas
+
+        // 6. Idempotency on package replay
+        val receipt2 = h.engine.processPackage(parsed, dryRun = false)
+        assertEquals(AdxReceiptStatusV1.ACCEPTED, receipt2.overallStatus)
+        assertEquals(14, h.reimbDao.items.size)
+        assertEquals(13, h.txDao.items.size)
+    }
+
+    // ============================================================================================
+    // 28. Revenue Payments lifecycle: Partial & full settlement via revenue_payments updates
+    //     ReimbursementEntity and maintains single linked TransactionEntity (CAT_INC_REIMB)
+    // ============================================================================================
+    @Test
+    fun test28_revenuePayments_partialAndFullLifecycle_singleLinkedTransaction() = runTest {
+        val h = TestHarness()
+        val dt = dateMillis(2026, Calendar.APRIL, 15)
+
+        fun uuid(prefix: Int, idx: Int): String =
+            String.format(java.util.Locale.US, "%08d-0000-4000-8000-%012d", prefix, idx)
+
+        val vehUuid = uuid(1, 1)
+        val tripUuid = uuid(10, 1)
+        val revKmUuid = uuid(30, 1)
+        val pay1Uuid = uuid(60, 1)
+        val pay2Uuid = uuid(60, 2)
+
+        // Step 1: Ingest KM Revenue Entry (due = 10000c)
+        val initialPkg = buildAdxPackageBytes(
+            packageId = "PKG-PAY-TEST-01",
+            syncType = AdxSyncType.FULL,
+            entitiesByType = mapOf(
+                "vehicles" to listOf(recordObj(vehUuid, 1, dataFields = mapOf("name" to AdxJsonValue.Str("Onix"), "plate" to AdxJsonValue.Str("XYZ1234")))),
+                "trip_entries" to listOf(recordObj(tripUuid, 2, dataFields = mapOf(
+                    "vehicleUuid" to AdxJsonValue.Str(vehUuid),
+                    "tripMode" to AdxJsonValue.Str("WORK"),
+                    "distanceKm" to AdxJsonValue.Num("100.0"),
+                    "routeLabel" to AdxJsonValue.Str("Viagem SP-Campinas"),
+                    "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+                ))),
+                "revenue_entries" to listOf(recordObj(revKmUuid, 3, dataFields = mapOf(
+                    "vehicleUuid" to AdxJsonValue.Str(vehUuid),
+                    "amountCents" to AdxJsonValue.Num("10000"),
+                    "description" to AdxJsonValue.Str("Reembolso KM SP-Campinas"),
+                    "status" to AdxJsonValue.Str("PENDING"),
+                    "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+                )))
+            ),
+            links = listOf(
+                AdxJsonValue.Obj(linkedMapOf(
+                    "linkUuid" to AdxJsonValue.Str(uuid(90, 1)),
+                    "sourceEntityType" to AdxJsonValue.Str("trip_entries"),
+                    "sourceSyncUuid" to AdxJsonValue.Str(tripUuid),
+                    "targetEntityType" to AdxJsonValue.Str("revenue_entries"),
+                    "targetSyncUuid" to AdxJsonValue.Str(revKmUuid),
+                    "relationType" to AdxJsonValue.Str("KM_REIMBURSEMENT_REVENUE")
+                )),
+                AdxJsonValue.Obj(linkedMapOf(
+                    "linkUuid" to AdxJsonValue.Str(uuid(90, 2)),
+                    "sourceEntityType" to AdxJsonValue.Str("revenue_entries"),
+                    "sourceSyncUuid" to AdxJsonValue.Str(revKmUuid),
+                    "targetEntityType" to AdxJsonValue.Str("trip_entries"),
+                    "targetSyncUuid" to AdxJsonValue.Str(tripUuid),
+                    "relationType" to AdxJsonValue.Str("DERIVED_FROM_TRIP")
+                ))
+            ),
+            signerKeyPair = h.senderKeyPair
+        )
+
+        val rInit = h.engine.processPackage((AdxPackageReader.readAndValidateBytes(initialPkg, h.trustStore) as AdxPackageReader.ReadOutcome.Parsed).pkg, dryRun = false)
+        assertEquals(AdxReceiptStatusV1.ACCEPTED, rInit.overallStatus)
+        val reimbInit = h.reimbDao.items.values.first()
+        assertEquals(ReimbursementStatus.PENDING_DUE, reimbInit.status)
+        assertEquals(0L, reimbInit.amountReceivedCents)
+        assertEquals(10000L, reimbInit.amountDueCents)
+        assertNull(reimbInit.linkedCashFlowTransactionId)
+        assertTrue(h.txDao.items.isEmpty())
+
+        // Step 2: Incremental package with partial payment (4000c)
+        val partialPkg = buildAdxPackageBytes(
+            packageId = "PKG-PAY-TEST-02",
+            syncType = AdxSyncType.INCREMENTAL,
+            sourceCursorStart = "chg-3",
+            sourceCursorEnd = "chg-4",
+            entitiesByType = mapOf(
+                "revenue_payments" to listOf(recordObj(pay1Uuid, 4, dataFields = mapOf(
+                    "revenueEntryUuid" to AdxJsonValue.Str(revKmUuid),
+                    "amountCents" to AdxJsonValue.Num("4000"),
+                    "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+                )))
+            ),
+            signerKeyPair = h.senderKeyPair
+        )
+        val rPartial = h.engine.processPackage((AdxPackageReader.readAndValidateBytes(partialPkg, h.trustStore) as AdxPackageReader.ReadOutcome.Parsed).pkg, dryRun = false)
+        assertEquals(AdxReceiptStatusV1.ACCEPTED, rPartial.overallStatus)
+
+        val reimbPartial = h.reimbDao.items[reimbInit.id]!!
+        assertEquals(ReimbursementStatus.PARTIALLY_RECEIVED, reimbPartial.status)
+        assertEquals(4000L, reimbPartial.amountReceivedCents)
+        assertEquals(10000L, reimbPartial.amountDueCents)
+        assertNotNull(reimbPartial.linkedCashFlowTransactionId)
+
+        assertEquals(1, h.txDao.items.size)
+        val txPartial = h.txDao.items[reimbPartial.linkedCashFlowTransactionId!!]!!
+        assertEquals(TransactionType.INCOME, txPartial.type)
+        assertEquals("cat_inc_reimb", txPartial.categoryId)
+        assertEquals(4000L, txPartial.effectiveAmountCents)
+        assertEquals(10000L, txPartial.plannedAmountCents)
+        assertEquals(TransactionStatus.PARTIALLY_SETTLED, txPartial.status)
+
+        // Step 3: Incremental package with second payment completing settlement (6000c)
+        val fullPkg = buildAdxPackageBytes(
+            packageId = "PKG-PAY-TEST-03",
+            syncType = AdxSyncType.INCREMENTAL,
+            sourceCursorStart = "chg-4",
+            sourceCursorEnd = "chg-5",
+            entitiesByType = mapOf(
+                "revenue_payments" to listOf(recordObj(pay2Uuid, 5, dataFields = mapOf(
+                    "revenueEntryUuid" to AdxJsonValue.Str(revKmUuid),
+                    "amountCents" to AdxJsonValue.Num("6000"),
+                    "eventDateMillis" to AdxJsonValue.Num(dt.toString())
+                )))
+            ),
+            signerKeyPair = h.senderKeyPair
+        )
+        val rFull = h.engine.processPackage((AdxPackageReader.readAndValidateBytes(fullPkg, h.trustStore) as AdxPackageReader.ReadOutcome.Parsed).pkg, dryRun = false)
+        assertEquals(AdxReceiptStatusV1.ACCEPTED, rFull.overallStatus)
+
+        val reimbFull = h.reimbDao.items[reimbInit.id]!!
+        assertEquals(ReimbursementStatus.RECEIVED, reimbFull.status)
+        assertEquals(10000L, reimbFull.amountReceivedCents)
+        assertEquals(10000L, reimbFull.amountDueCents)
+
+        // Verify single linked transaction was updated, NOT duplicated
+        assertEquals(1, h.txDao.items.size)
+        val txFull = h.txDao.items[reimbFull.linkedCashFlowTransactionId!!]!!
+        assertEquals(txPartial.id, txFull.id)
+        assertEquals(10000L, txFull.effectiveAmountCents)
+        assertEquals(TransactionStatus.SETTLED, txFull.status)
+    }
+
+    // ============================================================================================
+    // 29. Closed Period Protection: Revenue entries dated in closed period yield CONFLICT
+    // ============================================================================================
+    @Test
+    fun test29_closedPeriodProtection_blocksRevenueEntriesInClosedPeriod() = runTest {
+        val h = TestHarness()
+        val closedDt = dateMillis(2026, Calendar.MAY, 10)
+        h.periodDao.upsert(FinancialPeriodEntity(CurrencyFormatter.formatMonthKey(closedDt), PeriodStatus.CLOSED))
+
+        fun uuid(prefix: Int, idx: Int): String =
+            String.format(java.util.Locale.US, "%08d-0000-4000-8000-%012d", prefix, idx)
+
+        val vehUuid = uuid(1, 1)
+        val revUuid = uuid(30, 1)
+
+        val pkgBytes = buildAdxPackageBytes(
+            packageId = "PKG-CLOSED-REV-01",
+            syncType = AdxSyncType.FULL,
+            entitiesByType = mapOf(
+                "vehicles" to listOf(recordObj(vehUuid, 1, dataFields = mapOf("name" to AdxJsonValue.Str("Gol"), "plate" to AdxJsonValue.Str("ABC1234")))),
+                "revenue_entries" to listOf(recordObj(revUuid, 2, dataFields = mapOf(
+                    "vehicleUuid" to AdxJsonValue.Str(vehUuid),
+                    "amountCents" to AdxJsonValue.Num("8500"),
+                    "status" to AdxJsonValue.Str("PENDING"),
+                    "eventDateMillis" to AdxJsonValue.Num(closedDt.toString())
+                )))
+            ),
+            signerKeyPair = h.senderKeyPair
+        )
+
+        val parsed = (AdxPackageReader.readAndValidateBytes(pkgBytes, h.trustStore) as AdxPackageReader.ReadOutcome.Parsed).pkg
+        val receipt = h.engine.processPackage(parsed, dryRun = false)
+
+        assertEquals(AdxReceiptStatusV1.PARTIAL_ACK, receipt.overallStatus)
+        assertEquals(1, receipt.conflictCount)
+        assertEquals(1, h.receiverDao.conflicts.size)
+        assertTrue(h.reimbDao.items.isEmpty())
         assertTrue(h.txDao.items.isEmpty())
     }
 }
