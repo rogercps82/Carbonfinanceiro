@@ -242,11 +242,12 @@ class AdxReceiverEngine(
             .mapNotNull { it.payload.stringOrNull("tollBatchUuid") ?: it.payload.stringOrNull("batchUuid") }
             .toSet()
 
-        // Index link graph for KM reimbursements, toll reimbursements, and toll-trip associations
+        // Index link graph for KM reimbursements, toll reimbursements, toll-trip associations, and historical KM rate configs
         val revenueKmTripMap = mutableMapOf<String, String>()
         val revenueDerivedTripMap = mutableMapOf<String, String>()
         val tripAssociatedTollsMap = mutableMapOf<String, MutableList<String>>()
         val revenueDirectTollMap = mutableMapOf<String, MutableList<String>>()
+        val tripKmRateConfigMap = mutableMapOf<String, String>()
 
         pkg.links.forEach { link ->
             val rel = link.relationType.uppercase()
@@ -261,6 +262,14 @@ class AdxReceiverEngine(
                     revenueDerivedTripMap[link.sourceSyncUuid] = link.targetSyncUuid
                 } else if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "revenue_entries") {
                     revenueDerivedTripMap[link.targetSyncUuid] = link.sourceSyncUuid
+                }
+            }
+
+            if (rel in setOf("USES_KM_RATE_CONFIG", "APPLIES_KM_RATE_CONFIG", "KM_RATE_CONFIG")) {
+                if (link.sourceEntityType == "trip_entries" && link.targetEntityType == "km_rate_configs") {
+                    tripKmRateConfigMap[link.sourceSyncUuid] = link.targetSyncUuid
+                } else if (link.sourceEntityType == "km_rate_configs" && link.targetEntityType == "trip_entries") {
+                    tripKmRateConfigMap[link.targetSyncUuid] = link.sourceSyncUuid
                 }
             }
 
@@ -327,7 +336,8 @@ class AdxReceiverEngine(
                 revenueKmTripMap = revenueKmTripMap,
                 revenueDerivedTripMap = revenueDerivedTripMap,
                 tripAssociatedTollsMap = tripAssociatedTollsMap,
-                revenueDirectTollMap = revenueDirectTollMap
+                revenueDirectTollMap = revenueDirectTollMap,
+                tripKmRateConfigMap = tripKmRateConfigMap
             )
             confirmations.add(confirmation)
         }
@@ -467,7 +477,8 @@ class AdxReceiverEngine(
         revenueKmTripMap: Map<String, String>,
         revenueDerivedTripMap: Map<String, String>,
         tripAssociatedTollsMap: Map<String, List<String>>,
-        revenueDirectTollMap: Map<String, List<String>>
+        revenueDirectTollMap: Map<String, List<String>>,
+        tripKmRateConfigMap: Map<String, String>
     ): AdxReceiptItemConfirmationV1 {
         val payload = record.payload
 
@@ -581,7 +592,8 @@ class AdxReceiverEngine(
                 revenueKmTripMap = revenueKmTripMap,
                 revenueDerivedTripMap = revenueDerivedTripMap,
                 tripAssociatedTollsMap = tripAssociatedTollsMap,
-                revenueDirectTollMap = revenueDirectTollMap
+                revenueDirectTollMap = revenueDirectTollMap,
+                tripKmRateConfigMap = tripKmRateConfigMap
             )
             result.copy(isUpdate = isUpdate && result.outcome == AdxReceiptItemOutcomeV1.ACCEPTED)
         } catch (e: Exception) {
@@ -616,7 +628,8 @@ class AdxReceiverEngine(
         revenueKmTripMap: Map<String, String>,
         revenueDerivedTripMap: Map<String, String>,
         tripAssociatedTollsMap: Map<String, List<String>>,
-        revenueDirectTollMap: Map<String, List<String>>
+        revenueDirectTollMap: Map<String, List<String>>,
+        tripKmRateConfigMap: Map<String, String>
     ): AdxReceiptItemConfirmationV1 {
         val p = record.payload
         val canonicalMeta = AdxCanonicalJson.canonicalize(p)
@@ -668,12 +681,10 @@ class AdxReceiverEngine(
 
             "km_rate_configs" -> {
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
-                val rateCents = AdxCanonicalJson.parseMoneyToCents(
-                    p,
-                    centsKeys = listOf("ratePerKmCents", "rate_per_km_cents"),
-                    decimalKeys = listOf("ratePerKmBrl", "ratePerKm", "rate_per_km")
-                ) ?: return rejectedItem(record, "km_rate_configs sem taxa monetária válida.")
-                val mappedVehicleId = vehicleUuid?.let { existingMappings[it]?.localEntityId ?: it }
+                val rateCents = parseKmRateCents(p)
+                    ?: return rejectedItem(record, "km_rate_configs sem taxa monetária válida.")
+                if (rateCents < 0L) return rejectedItem(record, "Taxa negativa inválida em km_rate_configs.")
+                val mappedVehicleId = vehicleUuid?.takeIf { it.isNotBlank() }?.let { existingMappings[it]?.localEntityId ?: it }
                 val updatedVeh = mappedVehicleId?.let { existingVehicles[it]?.copy(reimbursementRatePerKmCents = rateCents, updatedAtMillis = now) }
                 val mapping = buildMapping("adx_metadata", record.syncUuid, updatedVeh?.id)
                 commitAtomic(dryRun) {
@@ -846,11 +857,8 @@ class AdxReceiverEngine(
             }
 
             "toll_entries" -> {
-                val amountCents = AdxCanonicalJson.parseMoneyToCents(
-                    p,
-                    centsKeys = listOf("amountCents", "tollCostCents", "totalAmountCents"),
-                    decimalKeys = listOf("amountBrl", "tollCost", "amount")
-                ) ?: return rejectedItem(record, "Pedágio sem valor monetário válido.")
+                val amountCents = parseTollAmountCents(p)
+                    ?: return rejectedItem(record, "Pedágio sem valor monetário válido.")
                 if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em toll_entries.")
 
                 val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
@@ -1086,10 +1094,11 @@ class AdxReceiverEngine(
 
                 // WORK trip: parse full nested/associated KM reimbursement lifecycle while preserving historical rate
                 val reimbObj = extractNestedKmReimbursementObject(p)
-                val kmRateConfigUuid = reimbObj?.stringOrNull("kmRateConfigUuid")
-                    ?: reimbObj?.stringOrNull("km_rate_config_uuid")
-                    ?: p.stringOrNull("kmRateConfigUuid")
-                    ?: p.stringOrNull("km_rate_config_uuid")
+                val kmRateConfigUuid = reimbObj?.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                    ?: reimbObj?.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                    ?: tripKmRateConfigMap[record.syncUuid]
 
                 val calcDistanceKm = (
                     reimbObj?.decimalOrNull("reimbursableDistanceKm")
@@ -1109,7 +1118,7 @@ class AdxReceiverEngine(
                 // Historical rate preservation priority:
                 // 1) Explicit rate on this trip / nested kmReimbursement
                 // 2) Previously persisted historical rate on this trip's ReimbursementEntity (never overwritten by later km_rate_configs!)
-                // 3) Specific km_rate_configs referenced by kmRateConfigUuid
+                // 3) Specific km_rate_configs referenced by kmRateConfigUuid or USES_KM_RATE_CONFIG link
                 // 4) Current vehicle rate fallback
                 val explicitTripRateCents = parseMoneyFromNestedOrRoot(
                     nested = reimbObj,
@@ -1126,11 +1135,14 @@ class AdxReceiverEngine(
                 if (explicitTripRateCents != null && explicitTripRateCents < 0L) {
                     return rejectedItem(record, "Taxa por km negativa inválida em trip_entries.")
                 }
-                val configRateCents = kmRateConfigUuid?.let { resolveRateFromKmConfigMapping(existingMappings[it]) }
+                val configRateCents = kmRateConfigUuid?.let { cfgUuid ->
+                    resolveRateFromKmConfigMapping(existingMappings[cfgUuid])
+                        ?: incomingByUuid[cfgUuid]?.let { parseKmRateCents(it.payload) }
+                }
                 val appliedRatePerKmCents = explicitTripRateCents
-                    ?: existingReimb?.ratePerKmCents
+                    ?: existingReimb?.ratePerKmCents?.takeIf { it > 0L }
                     ?: configRateCents
-                    ?: existingVehicles[vehicleId]?.reimbursementRatePerKmCents
+                    ?: existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L }
                     ?: 145L
 
                 val explicitEstimatedCents = parseMoneyFromNestedOrRoot(
@@ -1382,28 +1394,36 @@ class AdxReceiverEngine(
             }
 
             "revenue_entries" -> {
-                val plannedCents = AdxCanonicalJson.parseMoneyToCents(
-                    p,
-                    centsKeys = listOf("amountCents", "plannedAmountCents", "expectedAmountCents"),
-                    decimalKeys = listOf("amountBrl", "plannedAmountBrl", "amount")
-                ) ?: return rejectedItem(record, "revenue_entries sem valor monetário válido.")
-                if (plannedCents < 0L) return rejectedItem(record, "Valor negativo inválido em revenue_entries.")
+                val explicitPlannedCents = parseRevenueAmountCents(p)
+                    ?: extractNestedKmReimbursementObject(p)?.let { parseRevenueAmountCents(it) }
+                if (explicitPlannedCents != null && explicitPlannedCents < 0L) {
+                    return rejectedItem(record, "Valor negativo inválido em revenue_entries.")
+                }
+
+                val priorLinkedKmTripUuid = if (prior?.localTable == "reimbursements" && !prior.localEntityId.startsWith("reimb_toll_adx_")) {
+                    val priorReimb = existingReimbursements[prior.localEntityId] ?: reimbursementDao.getById(prior.localEntityId)
+                    priorReimb?.vehicleEventId?.removePrefix("ev_adx_")
+                        ?: prior.localEntityId.removePrefix("reimb_adx_")
+                } else null
 
                 val linkedKmTripUuid = revenueKmTripMap[record.syncUuid]
-                    ?: if (isKmReimbursementPayload(p)) {
+                    ?: (if (isKmReimbursementPayload(p)) {
                         revenueDerivedTripMap[record.syncUuid]
-                            ?: p.stringOrNull("tripEntryUuid")
-                            ?: p.stringOrNull("trip_entry_uuid")
-                    } else null
+                            ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                            ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+                    } else null)
+                    ?: priorLinkedKmTripUuid
 
                 val linkedTollTripUuid = if (linkedKmTripUuid == null) {
                     revenueDerivedTripMap[record.syncUuid]
-                        ?: p.stringOrNull("tripEntryUuid")
-                        ?: p.stringOrNull("trip_entry_uuid")
+                        ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                        ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
                 } else null
 
                 val directTolls = revenueDirectTollMap[record.syncUuid].orEmpty()
+                val isPriorTollReimb = prior?.localTable == "reimbursements" && prior.localEntityId.startsWith("reimb_toll_adx_")
                 val isTollReimbursement = linkedKmTripUuid == null && (
+                    isPriorTollReimb ||
                     (linkedTollTripUuid != null && (
                         linkedTollTripUuid in tripAssociatedTollsMap ||
                         isTollReimbursementPayload(p) ||
@@ -1415,7 +1435,7 @@ class AdxReceiverEngine(
                 )
 
                 if (linkedKmTripUuid != null) {
-                    // ---- RAMIFICAÇÃO: REEMBOLSO DE KM (8 registros) ----
+                    // ---- RAMIFICAÇÃO: REEMBOLSO DE KM ----
                     val tripMapping = existingMappings[linkedKmTripUuid]
                     val reimbIdCandidate = prior?.localEntityId
                         ?: tripMapping?.secondaryLocalId
@@ -1423,7 +1443,7 @@ class AdxReceiverEngine(
                     val existingReimb = existingReimbursements[reimbIdCandidate]
                         ?: reimbursementDao.getById(reimbIdCandidate)
 
-                    val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
+                    val vehicleUuid = (p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid"))?.takeIf { it.isNotBlank() }
                     val vehicleId = if (vehicleUuid != null) {
                         resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
                     } else {
@@ -1435,27 +1455,104 @@ class AdxReceiverEngine(
                         ?: tripMapping?.localEntityId
                         ?: "ev_adx_$linkedKmTripUuid"
 
-                    val routeLabel = existingVehicleEvents[vehicleEventId]?.description ?: "Viagem AUTOVEX"
+                    val tripPayload = incomingByUuid[linkedKmTripUuid]?.payload
+                    val tripEvent = existingVehicleEvents[vehicleEventId]
+                    val isExplicitPersonalTrip = (tripPayload != null && !isWorkTrip(tripPayload)) ||
+                        (tripPayload == null && tripEvent?.tripMode == TripMode.PERSONAL)
+                    if (isExplicitPersonalTrip) {
+                        return rejectedItem(record, "Viagem em modo PESSOAL não gera reembolso de KM.")
+                    }
+
+                    val routeLabel = tripEvent?.description ?: "Viagem AUTOVEX"
                     val description = p.stringOrNull("description")
                         ?: p.stringOrNull("title")
+                        ?: existingReimb?.description
                         ?: "Reembolso KM: $routeLabel"
 
-                    val amountDueCents = if (plannedCents > 0L) plannedCents else (existingReimb?.amountDueCents ?: 0L)
-                    val rawStatus = (p.stringOrNull("status") ?: p.stringOrNull("state") ?: "PENDING").uppercase()
-                    val explicitReceivedCents = AdxCanonicalJson.parseMoneyToCents(
-                        p,
-                        centsKeys = listOf("amountReceivedCents", "receivedAmountCents", "paidAmountCents"),
-                        decimalKeys = listOf("amountReceivedBrl", "receivedAmountBrl", "paidAmount")
-                    )
-                    val explicitRequestedCents = AdxCanonicalJson.parseMoneyToCents(
-                        p,
-                        centsKeys = listOf("amountRequestedCents", "requestedAmountCents"),
-                        decimalKeys = listOf("amountRequestedBrl", "requestedAmountBrl")
-                    )
+                    val tripNestedReimb = tripPayload?.let { extractNestedKmReimbursementObject(it) }
+                    val resolvedDistanceKm = (
+                        p.decimalOrNull("distanceKm")
+                            ?: p.decimalOrNull("distance_km")
+                            ?: p.decimalOrNull("reimbursableDistanceKm")
+                            ?: p.decimalOrNull("reimbursable_distance_km")
+                            ?: tripNestedReimb?.decimalOrNull("reimbursableDistanceKm")
+                            ?: tripNestedReimb?.decimalOrNull("reimbursable_distance_km")
+                            ?: tripNestedReimb?.decimalOrNull("distanceKm")
+                            ?: tripNestedReimb?.decimalOrNull("distance_km")
+                            ?: tripPayload?.decimalOrNull("reimbursableDistanceKm")
+                            ?: tripPayload?.decimalOrNull("reimbursable_distance_km")
+                            ?: tripPayload?.decimalOrNull("distanceKm")
+                            ?: tripPayload?.decimalOrNull("distance_km")
+                        )?.toDouble()
+                        ?: existingReimb?.distanceKm?.takeIf { it > 0.0 }
+                        ?: tripEvent?.distanceKm?.takeIf { it > 0.0 }
+                        ?: 0.0
+                    if (resolvedDistanceKm < 0.0) {
+                        return rejectedItem(record, "Distância negativa inválida em revenue_entries.")
+                    }
+
+                    val kmRateConfigUuid = p.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                        ?: p.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                        ?: tripNestedReimb?.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                        ?: tripNestedReimb?.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                        ?: tripPayload?.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                        ?: tripPayload?.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                        ?: tripKmRateConfigMap[linkedKmTripUuid]
+
+                    val explicitRevRateCents = parseKmRateCents(p)
+                    if (explicitRevRateCents != null && explicitRevRateCents < 0L) {
+                        return rejectedItem(record, "Taxa por km negativa inválida em revenue_entries.")
+                    }
+                    val configRateCents = kmRateConfigUuid?.let { cfgUuid ->
+                        resolveRateFromKmConfigMapping(existingMappings[cfgUuid])
+                            ?: incomingByUuid[cfgUuid]?.let { parseKmRateCents(it.payload) }
+                    }
+                    val resolvedRatePerKmCents = explicitRevRateCents
+                        ?: existingReimb?.ratePerKmCents?.takeIf { it > 0L }
+                        ?: configRateCents
+                        ?: existingVehicles[vehicleId]?.reimbursementRatePerKmCents?.takeIf { it > 0L }
+                        ?: 0L
+
+                    val derivedKmDueCents = when {
+                        existingReimb != null && existingReimb.amountDueCents > 0L -> existingReimb.amountDueCents
+                        resolvedDistanceKm > 0.0 && resolvedRatePerKmCents > 0L ->
+                            FinancialRulesEngine.calculateReimbursementDueCents(
+                                tripMode = TripMode.WORK,
+                                distanceKm = resolvedDistanceKm,
+                                ratePerKmCents = resolvedRatePerKmCents
+                            )
+                        else -> 0L
+                    }
+
+                    val amountDueCents = when {
+                        explicitPlannedCents != null && explicitPlannedCents > 0L -> explicitPlannedCents
+                        derivedKmDueCents > 0L -> derivedKmDueCents
+                        else -> return rejectedItem(record, "revenue_entries sem valor monetário válido.")
+                    }
+
+                    val rawStatus = (
+                        p.stringOrNull("status")
+                            ?: p.stringOrNull("state")
+                            ?: p.stringOrNull("reimbursementStatus")
+                            ?: p.stringOrNull("reimbursement_status")
+                            ?: "PENDING"
+                        ).uppercase()
+                    val explicitReceivedCents = parseReimbursementReceivedCents(p)
+                    val explicitRequestedCents = parseReimbursementRequestedCents(p)
+                    if ((explicitReceivedCents ?: 0L) < 0L || (explicitRequestedCents ?: 0L) < 0L) {
+                        return rejectedItem(record, "Valores monetários negativos inválidos em revenue_entries.")
+                    }
+                    if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
+                        (explicitReceivedCents ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                    ) {
+                        return rejectedItem(record, "Reembolso KM parcial exige valor recebido maior que zero.")
+                    }
 
                     val amountReceivedCents = when {
                         explicitReceivedCents != null -> explicitReceivedCents
                         rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> amountDueCents
+                        rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") ->
+                            existingReimb?.amountReceivedCents ?: 0L
                         else -> existingReimb?.amountReceivedCents ?: 0L
                     }
                     val amountRequestedCents = when {
@@ -1477,8 +1574,9 @@ class AdxReceiverEngine(
 
                     val linkedIncomeTx: TransactionEntity? = when {
                         amountReceivedCents > 0L -> {
-                            val effectiveReceiveDate = p.longOrNull("receivedAtMillis")
+                            val effectiveReceiveDate = extractReceivedAtMillis(p, null)
                                 ?: p.longOrNull("settlementDateMillis")
+                                ?: p.longOrNull("settlement_date_millis")
                                 ?: eventDateMillis
                             val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
                                 TransactionStatus.SETTLED
@@ -1523,8 +1621,8 @@ class AdxReceiverEngine(
                         vehicleId = vehicleId,
                         vehicleEventId = vehicleEventId,
                         description = description,
-                        distanceKm = (p.decimalOrNull("distanceKm") ?: p.decimalOrNull("distance_km"))?.toDouble() ?: 0.0,
-                        ratePerKmCents = AdxCanonicalJson.parseMoneyToCents(p, listOf("ratePerKmCents"), listOf("ratePerKm")) ?: 0L,
+                        distanceKm = resolvedDistanceKm,
+                        ratePerKmCents = resolvedRatePerKmCents,
                         amountDueCents = amountDueCents,
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
@@ -1533,6 +1631,8 @@ class AdxReceiverEngine(
                         createdAtMillis = now,
                         updatedAtMillis = now
                     )).copy(
+                        distanceKm = if ((existingReimb?.distanceKm ?: 0.0) > 0.0) existingReimb!!.distanceKm else resolvedDistanceKm,
+                        ratePerKmCents = if ((existingReimb?.ratePerKmCents ?: 0L) > 0L) existingReimb!!.ratePerKmCents else resolvedRatePerKmCents,
                         amountDueCents = amountDueCents,
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
@@ -1557,56 +1657,70 @@ class AdxReceiverEngine(
                         "Reembolso KM sincronizado como direito a receber (${effectiveStatus.name}, ${amountDueCents}c)."
                     )
                 } else if (isTollReimbursement) {
-                    // ---- RAMIFICAÇÃO: REEMBOLSO DE PEDÁGIOS CONSOLIDADO POR VIAGEM (6 registros) ----
-                    val associatedTolls = linkedTollTripUuid?.let { tripAssociatedTollsMap[it] } ?: directTolls
+                    // ---- RAMIFICAÇÃO: REEMBOLSO DE PEDÁGIOS CONSOLIDADO POR VIAGEM ----
+                    val associatedTolls = (
+                        linkedTollTripUuid?.let { tripAssociatedTollsMap[it] }.orEmpty() + directTolls
+                    ).distinct()
                     val sumTollsCents = associatedTolls.sumOf { tollUuid ->
-                        incomingByUuid[tollUuid]?.payload?.let { tp ->
-                            AdxCanonicalJson.parseMoneyToCents(
-                                tp,
-                                centsKeys = listOf("amountCents", "tollCostCents", "totalAmountCents"),
-                                decimalKeys = listOf("amountBrl", "tollCost", "amount")
-                            )
-                        } ?: existingVehicleEvents["ev_adx_$tollUuid"]?.totalAmountCents
-                        ?: 0L
+                        val fromIncoming = incomingByUuid[tollUuid]?.payload?.let { tp -> parseTollAmountCents(tp) }
+                        val mappedEventId = existingMappings[tollUuid]?.localEntityId ?: "ev_adx_$tollUuid"
+                        fromIncoming ?: existingVehicleEvents[mappedEventId]?.totalAmountCents ?: 0L
                     }
 
-                    val amountDueCents = if (plannedCents > 0L) plannedCents else sumTollsCents
                     val reimbId = prior?.localEntityId ?: "reimb_toll_adx_${record.syncUuid}"
                     val existingReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
 
-                    val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
+                    val amountDueCents = when {
+                        explicitPlannedCents != null && explicitPlannedCents > 0L -> explicitPlannedCents
+                        sumTollsCents > 0L -> sumTollsCents
+                        existingReimb != null && existingReimb.amountDueCents > 0L -> existingReimb.amountDueCents
+                        else -> return rejectedItem(record, "revenue_entries sem valor monetário válido.")
+                    }
+
+                    val vehicleUuid = (p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid"))?.takeIf { it.isNotBlank() }
                     val vehicleId = if (vehicleUuid != null) {
                         resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
                     } else if (linkedTollTripUuid != null) {
                         val tripMapping = existingMappings[linkedTollTripUuid]
                         val tripEvent = tripMapping?.localEntityId?.let { existingVehicleEvents[it] }
-                        tripEvent?.vehicleId ?: resolveLocalVehicleId(null, existingMappings, existingVehicles)
+                        tripEvent?.vehicleId ?: existingReimb?.vehicleId ?: resolveLocalVehicleId(null, existingMappings, existingVehicles)
                     } else {
-                        resolveLocalVehicleId(null, existingMappings, existingVehicles)
+                        existingReimb?.vehicleId ?: resolveLocalVehicleId(null, existingMappings, existingVehicles)
                     }
 
-                    val tripEventId = linkedTollTripUuid?.let { tripUuid ->
-                        existingMappings[tripUuid]?.localEntityId ?: "ev_adx_$tripUuid"
-                    } ?: (associatedTolls.firstOrNull()?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" } ?: record.syncUuid)
+                    val tripEventId = existingReimb?.vehicleEventId
+                        ?: linkedTollTripUuid?.let { tripUuid ->
+                            existingMappings[tripUuid]?.localEntityId ?: "ev_adx_$tripUuid"
+                        }
+                        ?: (associatedTolls.firstOrNull()?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" } ?: record.syncUuid)
 
                     val routeLabel = linkedTollTripUuid?.let { tripUuid ->
                         val tripEvent = existingVehicleEvents["ev_adx_$tripUuid"]
                             ?: existingMappings[tripUuid]?.localEntityId?.let { existingVehicleEvents[it] }
                         tripEvent?.description
                     } ?: p.stringOrNull("description") ?: p.stringOrNull("title") ?: "Viagem AUTOVEX"
-                    val description = p.stringOrNull("description") ?: "Reembolso Pedágios: $routeLabel"
+                    val description = p.stringOrNull("description")
+                        ?: p.stringOrNull("title")
+                        ?: existingReimb?.description
+                        ?: "Reembolso Pedágios: $routeLabel"
 
-                    val rawStatus = (p.stringOrNull("status") ?: p.stringOrNull("state") ?: "PENDING").uppercase()
-                    val explicitReceivedCents = AdxCanonicalJson.parseMoneyToCents(
-                        p,
-                        centsKeys = listOf("amountReceivedCents", "receivedAmountCents", "paidAmountCents"),
-                        decimalKeys = listOf("amountReceivedBrl", "receivedAmountBrl", "paidAmount")
-                    )
-                    val explicitRequestedCents = AdxCanonicalJson.parseMoneyToCents(
-                        p,
-                        centsKeys = listOf("amountRequestedCents", "requestedAmountCents"),
-                        decimalKeys = listOf("amountRequestedBrl", "requestedAmountBrl")
-                    )
+                    val rawStatus = (
+                        p.stringOrNull("status")
+                            ?: p.stringOrNull("state")
+                            ?: p.stringOrNull("reimbursementStatus")
+                            ?: p.stringOrNull("reimbursement_status")
+                            ?: "PENDING"
+                        ).uppercase()
+                    val explicitReceivedCents = parseReimbursementReceivedCents(p)
+                    val explicitRequestedCents = parseReimbursementRequestedCents(p)
+                    if ((explicitReceivedCents ?: 0L) < 0L || (explicitRequestedCents ?: 0L) < 0L) {
+                        return rejectedItem(record, "Valores monetários negativos inválidos em revenue_entries.")
+                    }
+                    if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
+                        (explicitReceivedCents ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                    ) {
+                        return rejectedItem(record, "Reembolso de pedágio parcial exige valor recebido maior que zero.")
+                    }
 
                     val amountReceivedCents = when {
                         explicitReceivedCents != null -> explicitReceivedCents
@@ -1632,8 +1746,9 @@ class AdxReceiverEngine(
 
                     val linkedIncomeTx: TransactionEntity? = when {
                         amountReceivedCents > 0L -> {
-                            val effectiveReceiveDate = p.longOrNull("receivedAtMillis")
+                            val effectiveReceiveDate = extractReceivedAtMillis(p, null)
                                 ?: p.longOrNull("settlementDateMillis")
+                                ?: p.longOrNull("settlement_date_millis")
                                 ?: eventDateMillis
                             val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
                                 TransactionStatus.SETTLED
@@ -1706,6 +1821,12 @@ class AdxReceiverEngine(
                     )
                 } else {
                     // ---- RAMIFICAÇÃO: RECEITA DE SERVIÇOS GENÉRICA / INDEPENDENTE ----
+                    val plannedCents = explicitPlannedCents
+                        ?: return rejectedItem(record, "revenue_entries sem valor monetário válido.")
+                    if (plannedCents < 0L) {
+                        return rejectedItem(record, "Valor negativo inválido em revenue_entries.")
+                    }
+
                     val txId = prior?.localEntityId ?: "tx_adx_${record.syncUuid}"
                     val existingTx = existingTransactions[txId]
                     val preservedEffective = existingTx?.effectiveAmountCents ?: 0L
@@ -1723,9 +1844,9 @@ class AdxReceiverEngine(
                         plannedAmountCents = plannedCents,
                         effectiveAmountCents = preservedEffective.coerceAtMost(plannedCents),
                         competencyDateMillis = eventDateMillis,
-                        dueDateMillis = p.longOrNull("dueDateMillis") ?: eventDateMillis,
+                        dueDateMillis = p.longOrNull("dueDateMillis") ?: p.longOrNull("due_date_millis") ?: eventDateMillis,
                         settlementDateMillis = existingTx?.settlementDateMillis,
-                        categoryId = p.stringOrNull("categoryId") ?: CAT_INC_SERVICES,
+                        categoryId = p.stringOrNull("categoryId") ?: p.stringOrNull("category_id") ?: CAT_INC_SERVICES,
                         accountId = targetAccountId,
                         externalSource = ExternalSourceSystem.AUTOVEX_ADX,
                         externalRecordId = record.syncUuid,
@@ -1754,8 +1875,8 @@ class AdxReceiverEngine(
 
                 val paidCents = AdxCanonicalJson.parseMoneyToCents(
                     p,
-                    centsKeys = listOf("amountCents", "paidAmountCents"),
-                    decimalKeys = listOf("amountBrl", "paidAmountBrl", "amount")
+                    centsKeys = listOf("amountCents", "amount_cents", "paidAmountCents", "paid_amount_cents"),
+                    decimalKeys = listOf("amountBrl", "amount_brl", "paidAmountBrl", "paid_amount_brl", "paidAmount", "paid_amount", "amount")
                 ) ?: return rejectedItem(record, "revenue_payments sem valor de pagamento válido.")
                 if (paidCents <= 0L) return rejectedItem(record, "Pagamento de receita deve ser positivo.")
 
@@ -2114,9 +2235,9 @@ class AdxReceiverEngine(
         val p = record.payload
         val refKeys = listOf(
             "vehicleUuid", "vehicle_uuid",
-            "tollBatchUuid", "batchUuid",
+            "tollBatchUuid", "toll_batch_uuid", "batchUuid", "batch_uuid",
             "revenueEntryUuid", "revenue_entry_uuid",
-            "tripEntryUuid", "tollEntryUuid",
+            "tripEntryUuid", "trip_entry_uuid", "tollEntryUuid", "toll_entry_uuid",
             "kmRateConfigUuid", "km_rate_config_uuid",
             "linkedFinancialEntryUuid", "linked_financial_entry_uuid",
             "financialEntryUuid", "financial_entry_uuid",
@@ -2126,13 +2247,15 @@ class AdxReceiverEngine(
         )
         for (key in refKeys) {
             val raw = p.stringOrNull(key) ?: continue
-            if (!AdxCanonicalJson.isValidSyncUuid(raw)) {
-                return "Referência '$key' contém UUID inválido: '$raw' (RFC 4122 minúsculo obrigatório)."
-            }
-            // Enforce referential integrity for required parent links
             val isRequiredParent = key in setOf("revenueEntryUuid", "revenue_entry_uuid") ||
                 (record.entityType in setOf("fuel_entries", "maintenance_entries", "toll_entries", "trip_entries", "km_rate_configs", "maintenance_plans") &&
                     key in setOf("vehicleUuid", "vehicle_uuid"))
+            if (raw.isBlank() && !isRequiredParent) {
+                continue
+            }
+            if (!AdxCanonicalJson.isValidSyncUuid(raw)) {
+                return "Referência '$key' contém UUID inválido: '$raw' (RFC 4122 minúsculo obrigatório)."
+            }
             if (isRequiredParent && raw !in knownUuids) {
                 return "Referência pai ausente: '$key'='$raw' não existe no pacote nem no mapeamento local."
             }
@@ -2148,6 +2271,7 @@ class AdxReceiverEngine(
                 )
                 for (key in nestedRefKeys) {
                     val raw = nested.stringOrNull(key) ?: continue
+                    if (raw.isBlank()) continue
                     if (!AdxCanonicalJson.isValidSyncUuid(raw)) {
                         return "Referência aninhada 'kmReimbursement.$key' contém UUID inválido: '$raw' (RFC 4122 minúsculo obrigatório)."
                     }
@@ -2198,15 +2322,128 @@ class AdxReceiverEngine(
         return AdxCanonicalJson.parseMoneyToCents(root, centsKeys, decimalKeys)
     }
 
+    private fun parseKmRateCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "appliedRatePerKmCents", "applied_rate_per_km_cents",
+                "ratePerKmCents", "rate_per_km_cents",
+                "valuePerKmCents", "value_per_km_cents",
+                "kmRateCents", "km_rate_cents",
+                "rateCents", "rate_cents",
+                "amountCents", "amount_cents"
+            ),
+            decimalKeys = listOf(
+                "appliedRatePerKmBrl", "applied_rate_per_km_brl", "appliedRatePerKm",
+                "ratePerKmBrl", "rate_per_km_brl", "ratePerKm", "rate_per_km",
+                "valuePerKmBrl", "value_per_km_brl", "valuePerKm", "value_per_km",
+                "kmRateBrl", "km_rate_brl", "kmRate", "km_rate",
+                "rateBrl", "rate_brl", "rate",
+                "amountBrl", "amount_brl", "amount"
+            )
+        )
+
+    private fun parseTollAmountCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "amountCents", "amount_cents",
+                "tollCostCents", "toll_cost_cents",
+                "totalAmountCents", "total_amount_cents",
+                "valueCents", "value_cents"
+            ),
+            decimalKeys = listOf(
+                "amountBrl", "amount_brl",
+                "tollCost", "toll_cost",
+                "totalAmount", "total_amount",
+                "amount", "value", "valor"
+            )
+        )
+
+    private fun parseRevenueAmountCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "amountCents", "amount_cents",
+                "plannedAmountCents", "planned_amount_cents",
+                "expectedAmountCents", "expected_amount_cents",
+                "totalAmountCents", "total_amount_cents",
+                "amountDueCents", "amount_due_cents",
+                "dueAmountCents", "due_amount_cents",
+                "estimatedAmountCents", "estimated_amount_cents",
+                "calculatedAmountCents", "calculated_amount_cents",
+                "reimbursementAmountCents", "reimbursement_amount_cents",
+                "receivableAmountCents", "receivable_amount_cents",
+                "grossAmountCents", "gross_amount_cents",
+                "netAmountCents", "net_amount_cents",
+                "valueCents", "value_cents"
+            ),
+            decimalKeys = listOf(
+                "amountBrl", "amount_brl",
+                "plannedAmountBrl", "planned_amount_brl",
+                "expectedAmountBrl", "expected_amount_brl",
+                "totalAmountBrl", "total_amount_brl",
+                "amountDueBrl", "amount_due_brl",
+                "dueAmountBrl", "due_amount_brl",
+                "estimatedAmountBrl", "estimated_amount_brl",
+                "reimbursementAmountBrl", "reimbursement_amount_brl",
+                "receivableAmountBrl", "receivable_amount_brl",
+                "grossAmountBrl", "gross_amount_brl",
+                "netAmountBrl", "net_amount_brl",
+                "valueBrl", "value_brl",
+                "amount",
+                "plannedAmount", "planned_amount",
+                "expectedAmount", "expected_amount",
+                "totalAmount", "total_amount",
+                "amountDue", "amount_due",
+                "dueAmount", "due_amount",
+                "estimatedAmount", "estimated_amount",
+                "reimbursementAmount", "reimbursement_amount",
+                "receivableAmount", "receivable_amount",
+                "grossAmount", "gross_amount",
+                "netAmount", "net_amount",
+                "value", "valor"
+            )
+        )
+
+    private fun parseReimbursementReceivedCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "amountReceivedCents", "amount_received_cents",
+                "receivedAmountCents", "received_amount_cents",
+                "paidAmountCents", "paid_amount_cents"
+            ),
+            decimalKeys = listOf(
+                "amountReceivedBrl", "amount_received_brl",
+                "receivedAmountBrl", "received_amount_brl",
+                "paidAmountBrl", "paid_amount_brl",
+                "amountReceived", "amount_received",
+                "receivedAmount", "received_amount",
+                "paidAmount", "paid_amount"
+            )
+        )
+
+    private fun parseReimbursementRequestedCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "amountRequestedCents", "amount_requested_cents",
+                "requestedAmountCents", "requested_amount_cents"
+            ),
+            decimalKeys = listOf(
+                "amountRequestedBrl", "amount_requested_brl",
+                "requestedAmountBrl", "requested_amount_brl",
+                "amountRequested", "amount_requested",
+                "requestedAmount", "requested_amount"
+            )
+        )
+
     private fun resolveRateFromKmConfigMapping(mapping: AdxEntityMappingEntity?): Long? {
         val raw = mapping?.metadataJson?.takeIf { it.isNotBlank() } ?: return null
         return try {
             val obj = AdxCanonicalJson.parseObject(raw)
-            AdxCanonicalJson.parseMoneyToCents(
-                obj,
-                centsKeys = listOf("ratePerKmCents", "rate_per_km_cents"),
-                decimalKeys = listOf("ratePerKmBrl", "ratePerKm", "rate_per_km")
-            )
+            parseKmRateCents(obj)
         } catch (_: Exception) {
             null
         }
@@ -2255,10 +2492,17 @@ class AdxReceiverEngine(
 
     private fun extractEventDateMillis(p: AdxJsonValue.Obj, fallback: Long): Long =
         p.longOrNull("eventDateMillis")
+            ?: p.longOrNull("event_date_millis")
             ?: p.longOrNull("competencyDateMillis")
+            ?: p.longOrNull("competency_date_millis")
             ?: p.longOrNull("dateMillis")
+            ?: p.longOrNull("date_millis")
             ?: p.longOrNull("paidAtMillis")
+            ?: p.longOrNull("paid_at_millis")
             ?: p.longOrNull("receivedAtMillis")
+            ?: p.longOrNull("received_at_millis")
+            ?: p.longOrNull("dueDateMillis")
+            ?: p.longOrNull("due_date_millis")
             ?: fallback
 
     private fun parseStatus(p: AdxJsonValue.Obj, defaultStatus: TransactionStatus): TransactionStatus {
