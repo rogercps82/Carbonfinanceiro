@@ -17,7 +17,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -306,7 +309,9 @@ fun AdvancedFiltersModal(
                     // Category filter
                     EngravedLabel(text = "CATEGORIA", style = MaterialTheme.typography.labelSmall, color = colors.telemetryCyan)
                     ChipFlowWrap(
-                        items = listOf(null to "Todas") + categories.filter { it.type != TransactionType.TRANSFER }.map { it.id to it.name },
+                        items = listOf(null to "Todas") + categories.filter { it.type != TransactionType.TRANSFER }.map {
+                            it.id to if (it.isArchived) "${it.name} (Arq.)" else it.name
+                        },
                         selectedKey = draft.categoryId,
                         onSelect = { draft = draft.copy(categoryId = it) }
                     )
@@ -417,7 +422,10 @@ fun ReportTransactionInspectDialog(
     accountName: String,
     atypicalReason: String? = null,
     onDismiss: () -> Unit,
-    onSettleRemaining: ((TransactionEntity) -> Unit)? = null
+    onSettleRemaining: ((TransactionEntity) -> Unit)? = null,
+    onEditClick: ((TransactionEntity) -> Unit)? = null,
+    onDeleteClick: ((TransactionEntity) -> Unit)? = null,
+    onHistoryClick: ((TransactionEntity) -> Unit)? = null
 ) {
     val colors = LocalVexFinColors.current
     val tone = when (transaction.type) {
@@ -577,28 +585,73 @@ fun ReportTransactionInspectDialog(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (canSettle) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onEditClick != null || onHistoryClick != null || onDeleteClick != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onEditClick != null && transaction.status != TransactionStatus.CANCELLED) {
+                                MetallicButton(
+                                    text = "Editar",
+                                    icon = Icons.Default.Edit,
+                                    tone = FinancialTone.TELEMETRY,
+                                    onClick = {
+                                        onDismiss()
+                                        onEditClick(transaction)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (onHistoryClick != null) {
+                                MetallicButton(
+                                    text = "Histórico",
+                                    icon = Icons.Default.History,
+                                    tone = FinancialTone.NEUTRAL,
+                                    onClick = {
+                                        onDismiss()
+                                        onHistoryClick(transaction)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (onDeleteClick != null && transaction.status != TransactionStatus.CANCELLED) {
+                                MetallicButton(
+                                    text = "Excluir",
+                                    icon = Icons.Default.DeleteOutline,
+                                    tone = FinancialTone.NEGATIVE,
+                                    onClick = {
+                                        onDismiss()
+                                        onDeleteClick(transaction)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (canSettle) {
+                            MetallicButton(
+                                text = "Efetivar Restante",
+                                icon = Icons.Default.CheckCircle,
+                                tone = tone,
+                                onClick = {
+                                    onSettleRemaining?.invoke(transaction)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1.2f)
+                            )
+                        }
                         MetallicButton(
-                            text = "Efetivar Restante",
-                            icon = Icons.Default.CheckCircle,
-                            tone = tone,
-                            onClick = {
-                                onSettleRemaining?.invoke(transaction)
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1.2f)
+                            text = "Fechar",
+                            tone = FinancialTone.NEUTRAL,
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    MetallicButton(
-                        text = "Fechar",
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
         }

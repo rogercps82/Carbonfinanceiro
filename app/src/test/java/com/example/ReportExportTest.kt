@@ -489,7 +489,7 @@ class ReportExportTest {
 
         // Must paginate into multiple pages cleanly
         assertTrue("Expected multi-page consolidated PDF, got ${plan.totalPages}", plan.totalPages >= 4)
-        assertEquals(8, plan.sectionsIncluded.size)
+        assertEquals(PdfReportSection.entries.size, plan.sectionsIncluded.size)
 
         // Verify NO block exceeds CONTENT_BOTTOM_Y (zero mid-row/mid-chart cuts!) and page numbers are sequential
         plan.pages.forEachIndexed { idx, page ->

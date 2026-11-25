@@ -27,6 +27,12 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY type ASC, name ASC")
     fun observeAll(): Flow<List<CategoryEntity>>
 
+    @Query("SELECT * FROM categories ORDER BY type ASC, name ASC")
+    suspend fun getAllOnce(): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CategoryEntity?
+
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun count(): Int
 
@@ -35,6 +41,9 @@ interface CategoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(category: CategoryEntity)
+
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Dao
@@ -50,6 +59,12 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE externalRecordId = :externalId LIMIT 1")
     suspend fun getByExternalRecordId(externalId: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE reimbursementId = :reimbursementId ORDER BY competencyDateMillis ASC, createdAtMillis ASC")
+    suspend fun getByReimbursementId(reimbursementId: String): List<TransactionEntity>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :categoryId")
+    suspend fun countByCategoryId(categoryId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(transaction: TransactionEntity)
@@ -84,6 +99,12 @@ interface VehicleDao {
     @Query("SELECT * FROM vehicle_events")
     suspend fun getVehicleEventsOnce(): List<VehicleEventEntity>
 
+    @Query("SELECT * FROM vehicle_events WHERE id = :id LIMIT 1")
+    suspend fun getEventById(id: String): VehicleEventEntity?
+
+    @Query("SELECT * FROM vehicle_events WHERE linkedTransactionId = :transactionId LIMIT 1")
+    suspend fun findByLinkedTransactionId(transactionId: String): VehicleEventEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEvent(event: VehicleEventEntity)
 
@@ -99,8 +120,14 @@ interface ReimbursementDao {
     @Query("SELECT * FROM reimbursements ORDER BY createdAtMillis DESC")
     fun observeAll(): Flow<List<ReimbursementEntity>>
 
+    @Query("SELECT * FROM reimbursements ORDER BY createdAtMillis DESC")
+    suspend fun getAllOnce(): List<ReimbursementEntity>
+
     @Query("SELECT * FROM reimbursements WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReimbursementEntity?
+
+    @Query("SELECT * FROM reimbursements WHERE linkedCashFlowTransactionId = :transactionId LIMIT 1")
+    suspend fun findByLinkedTransactionId(transactionId: String): ReimbursementEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(reimbursement: ReimbursementEntity)
@@ -125,6 +152,12 @@ interface PeriodDao {
 interface AuditLogDao {
     @Query("SELECT * FROM audit_logs ORDER BY timestampMillis DESC LIMIT 60")
     fun observeRecentLogs(): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_logs WHERE entityType = :entityType AND entityId = :entityId ORDER BY timestampMillis ASC")
+    fun observeLogsForEntity(entityType: String, entityId: String): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_logs WHERE entityType = :entityType AND entityId = :entityId ORDER BY timestampMillis ASC")
+    suspend fun getLogsForEntityOnce(entityType: String, entityId: String): List<AuditLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: AuditLogEntity)

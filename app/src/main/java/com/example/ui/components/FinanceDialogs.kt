@@ -21,7 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +33,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +64,9 @@ import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericKpiStyle
 import com.example.ui.viewmodel.PendingPeriodConflict
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import kotlin.math.roundToLong
 
 private fun parseAmountToCents(raw: String): Long {
@@ -68,6 +74,26 @@ private fun parseAmountToCents(raw: String): Long {
         .replace(".", "").replace(",", ".")
     val value = clean.toDoubleOrNull() ?: return 0L
     return (value * 100.0).roundToLong()
+}
+
+private fun formatCentsForInput(cents: Long): String {
+    if (cents <= 0L) return ""
+    val whole = cents / 100L
+    val dec = (cents % 100L).toInt()
+    return "$whole,${dec.toString().padStart(2, '0')}"
+}
+
+private fun parsePtBrDateToMillis(raw: String, fallbackTimeSourceMillis: Long): Long? {
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR")).apply { isLenient = false }
+    val parsed = runCatching { sdf.parse(raw.trim()) }.getOrNull() ?: return null
+    val srcCal = Calendar.getInstance().apply { timeInMillis = fallbackTimeSourceMillis }
+    return Calendar.getInstance().apply {
+        time = parsed
+        set(Calendar.HOUR_OF_DAY, srcCal.get(Calendar.HOUR_OF_DAY))
+        set(Calendar.MINUTE, srcCal.get(Calendar.MINUTE))
+        set(Calendar.SECOND, srcCal.get(Calendar.SECOND))
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 }
 
 @Composable
@@ -91,6 +117,15 @@ fun NewTransactionDialog(
     categories: List<CategoryEntity>,
     onDismiss: () -> Unit,
     onCreateAccountQuick: () -> Unit,
+    editingTransaction: TransactionEntity? = null,
+    onCreateCategoryInline: ((
+        name: String,
+        type: TransactionType,
+        iconKey: String,
+        colorHex: Long,
+        onCreated: (CategoryEntity) -> Unit
+    ) -> Unit)? = null,
+    onOpenManageCategories: ((TransactionType) -> Unit)? = null,
     onSave: (
         title: String,
         notes: String,
@@ -98,6 +133,7 @@ fun NewTransactionDialog(
         status: TransactionStatus,
         plannedCents: Long,
         effectiveCents: Long,
+        dateMillis: Long,
         categoryId: String,
         accountId: String,
         recurrence: RecurrenceFrequency,
@@ -105,31 +141,79 @@ fun NewTransactionDialog(
     ) -> Unit
 ) {
     val colors = LocalVexFinColors.current
-    var type by remember { mutableStateOf(initialType) }
-    var title by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var partialText by remember { mutableStateOf("") }
-    var installmentsText by remember { mutableStateOf("1") }
-    var notes by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf(TransactionStatus.SETTLED) }
-    var recurrence by remember { mutableStateOf(RecurrenceFrequency.NONE) }
+    val isEditing = editingTransaction != null
+    val initialDialogType = editingTransaction?.type
+        ?.takeIf { it == TransactionType.INCOME || it == TransactionType.EXPENSE }
+        ?: if (initialType == TransactionType.INCOME) TransactionType.INCOME else TransactionType.EXPENSE
 
-    val matchingCategories = remember(categories, type) {
-        categories.filter { it.type == type }.ifEmpty { categories }
+    var type by remember(editingTransaction?.id) { mutableStateOf(initialDialogType) }
+    var title by remember(editingTransaction?.id) { mutableStateOf(editingTransaction?.title.orEmpty()) }
+    var amountText by remember(editingTransaction?.id) {
+        mutableStateOf(editingTransaction?.let { formatCentsForInput(it.plannedAmountCents) }.orEmpty())
     }
-    var selectedCategoryId by remember(type, matchingCategories) {
-        mutableStateOf(matchingCategories.firstOrNull()?.id ?: "cat_exp_housing")
+    var partialText by remember(editingTransaction?.id) {
+        mutableStateOf(
+            if (editingTransaction?.status == TransactionStatus.PARTIALLY_SETTLED) {
+                formatCentsForInput(editingTransaction.effectiveAmountCents)
+            } else {
+                ""
+            }
+        )
     }
-    var selectedAccountId by remember(accounts) {
-        mutableStateOf(accounts.firstOrNull()?.id.orEmpty())
+    var dateText by remember(editingTransaction?.id) {
+        mutableStateOf(
+            CurrencyFormatter.formatShortDate(editingTransaction?.competencyDateMillis ?: System.currentTimeMillis())
+        )
+    }
+    var installmentsText by remember(editingTransaction?.id) {
+        mutableStateOf((editingTransaction?.installmentTotal ?: 1).toString())
+    }
+    var notes by remember(editingTransaction?.id) { mutableStateOf(editingTransaction?.notes.orEmpty()) }
+    var status by remember(editingTransaction?.id) {
+        mutableStateOf(
+            editingTransaction?.status?.takeIf { it != TransactionStatus.CANCELLED }
+                ?: TransactionStatus.SETTLED
+        )
+    }
+    var recurrence by remember(editingTransaction?.id) {
+        mutableStateOf(editingTransaction?.recurrence ?: RecurrenceFrequency.NONE)
+    }
+    var formError by remember(editingTransaction?.id) { mutableStateOf<String?>(null) }
+    var showQuickCategoryEditor by remember { mutableStateOf(false) }
+
+    val matchingCategories = remember(categories, type, editingTransaction?.id, editingTransaction?.categoryId) {
+        categories.filter { cat ->
+            cat.type == type && (!cat.isArchived || cat.id == editingTransaction?.categoryId)
+        }
+    }
+    var selectedCategoryId by remember(editingTransaction?.id) {
+        mutableStateOf(editingTransaction?.categoryId.orEmpty())
+    }
+    LaunchedEffect(type, matchingCategories) {
+        if (matchingCategories.none { it.id == selectedCategoryId }) {
+            selectedCategoryId = matchingCategories.firstOrNull { !it.isArchived }?.id
+                ?: matchingCategories.firstOrNull()?.id
+                ?: ""
+        }
+    }
+
+    var selectedAccountId by remember(editingTransaction?.id) {
+        mutableStateOf(editingTransaction?.accountId ?: accounts.firstOrNull()?.id.orEmpty())
+    }
+    LaunchedEffect(accounts) {
+        if (accounts.none { it.id == selectedAccountId }) {
+            selectedAccountId = accounts.firstOrNull()?.id.orEmpty()
+        }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.graphiteDeep,
         title = {
+            val titlePrefix = if (isEditing) "Editar" else if (type == TransactionType.INCOME) "Nova" else "Nova"
+            val typeLabel = if (type == TransactionType.INCOME) "Receita" else "Despesa"
             EngravedText(
-                text = if (type == TransactionType.INCOME) "Nova Receita" else "Nova Despesa",
+                text = "$titlePrefix $typeLabel",
                 style = MaterialTheme.typography.headlineMedium,
                 tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
             )
@@ -165,20 +249,27 @@ fun NewTransactionDialog(
                             selected = type == TransactionType.INCOME,
                             accentColor = colors.incomeGreen,
                             onClick = { type = TransactionType.INCOME },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tx_type_income_chip")
                         )
                         MetallicFilterChip(
                             label = "Despesa",
                             selected = type == TransactionType.EXPENSE,
                             accentColor = colors.expenseRed,
                             onClick = { type = TransactionType.EXPENSE },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tx_type_expense_chip")
                         )
                     }
 
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = it
+                            formError = null
+                        },
                         label = { Text("Descrição") },
                         singleLine = true,
                         colors = metallicFieldColors(),
@@ -187,18 +278,36 @@ fun NewTransactionDialog(
                             .testTag("tx_title_input")
                     )
 
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Valor Previsto (R$)") },
-                        singleLine = true,
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = metallicFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tx_amount_input")
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = {
+                                amountText = it
+                                formError = null
+                            },
+                            label = { Text("Valor Previsto (R$)") },
+                            singleLine = true,
+                            textStyle = justifiedNumericInputStyle,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            colors = metallicFieldColors(),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("tx_amount_input")
+                        )
+                        OutlinedTextField(
+                            value = dateText,
+                            onValueChange = {
+                                dateText = it.take(10)
+                                formError = null
+                            },
+                            label = { Text("Data (dd/MM/aaaa)") },
+                            singleLine = true,
+                            colors = metallicFieldColors(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tx_date_input")
+                        )
+                    }
 
                     EngravedLabel(text = "SITUAÇÃO", style = MaterialTheme.typography.labelSmall)
                     Row(
@@ -214,7 +323,11 @@ fun NewTransactionDialog(
                             MetallicFilterChip(
                                 label = lbl,
                                 selected = status == st,
-                                onClick = { status = st }
+                                onClick = {
+                                    status = st
+                                    formError = null
+                                },
+                                modifier = Modifier.testTag("tx_status_${st.name.lowercase()}")
                             )
                         }
                     }
@@ -222,13 +335,18 @@ fun NewTransactionDialog(
                     if (status == TransactionStatus.PARTIALLY_SETTLED) {
                         OutlinedTextField(
                             value = partialText,
-                            onValueChange = { partialText = it },
+                            onValueChange = {
+                                partialText = it
+                                formError = null
+                            },
                             label = { Text("Valor Já Efetivado (R$)") },
                             singleLine = true,
                             textStyle = justifiedNumericInputStyle,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             colors = metallicFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tx_partial_amount_input")
                         )
                     }
 
@@ -247,31 +365,76 @@ fun NewTransactionDialog(
                         }
                     }
 
-                    EngravedLabel(text = "CATEGORIA", style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EngravedLabel(text = "CATEGORIA", style = MaterialTheme.typography.labelSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (onCreateCategoryInline != null) {
+                                MetallicFilterChip(
+                                    label = "+ Nova",
+                                    selected = false,
+                                    accentColor = colors.incomeGreen,
+                                    onClick = { showQuickCategoryEditor = true },
+                                    modifier = Modifier.testTag("tx_quick_new_category_button")
+                                )
+                            }
+                            if (onOpenManageCategories != null) {
+                                MetallicFilterChip(
+                                    label = "Gerenciar",
+                                    selected = false,
+                                    accentColor = colors.telemetryCyan,
+                                    onClick = { onOpenManageCategories(type) },
+                                    modifier = Modifier.testTag("tx_manage_categories_button")
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         matchingCategories.forEach { cat ->
+                            val label = if (cat.isArchived) "${cat.name} (Arq.)" else cat.name
                             MetallicFilterChip(
-                                label = cat.name,
+                                label = label,
                                 selected = selectedCategoryId == cat.id,
-                                onClick = { selectedCategoryId = cat.id }
+                                accentColor = Color(cat.colorHex),
+                                onClick = { selectedCategoryId = cat.id },
+                                modifier = Modifier.testTag("tx_cat_chip_${cat.id.take(14)}")
                             )
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = installmentsText,
-                            onValueChange = { installmentsText = it.filter { ch -> ch.isDigit() }.take(3) },
-                            label = { Text("Parcelas") },
-                            singleLine = true,
-                            textStyle = justifiedNumericInputStyle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = metallicFieldColors(),
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (!isEditing) {
+                            OutlinedTextField(
+                                value = installmentsText,
+                                onValueChange = { installmentsText = it.filter { ch -> ch.isDigit() }.take(3) },
+                                label = { Text("Parcelas") },
+                                singleLine = true,
+                                textStyle = justifiedNumericInputStyle,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                colors = metallicFieldColors(),
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else if ((editingTransaction?.installmentTotal ?: 1) > 1) {
+                            DebossedWellBox(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 8.dp),
+                                cornerRadius = 10.dp,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                EngravedLabel(
+                                    text = "Parcela ${editingTransaction!!.installmentIndex}/${editingTransaction.installmentTotal}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.telemetryCyan
+                                )
+                            }
+                        }
                         MetallicFilterChip(
                             label = if (recurrence == RecurrenceFrequency.MONTHLY) "Recorrente: Mensal" else "Único",
                             selected = recurrence == RecurrenceFrequency.MONTHLY,
@@ -297,24 +460,39 @@ fun NewTransactionDialog(
                         colors = metallicFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (!formError.isNullOrBlank()) {
+                        EngravedLabel(
+                            text = formError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.expenseRedBright,
+                            maxLines = 3
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             if (accounts.isNotEmpty()) {
                 MetallicButton(
-                    text = "Salvar",
+                    text = if (isEditing) "Atualizar" else "Salvar",
                     tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
                     onClick = {
+                        val fallbackClock = editingTransaction?.competencyDateMillis ?: System.currentTimeMillis()
+                        val resolvedDateMillis = parsePtBrDateToMillis(dateText, fallbackClock)
+                        if (resolvedDateMillis == null) {
+                            formError = "Data inválida. Informe no formato dd/MM/aaaa."
+                            return@MetallicButton
+                        }
                         val planned = parseAmountToCents(amountText)
                         val effective = when (status) {
                             TransactionStatus.SETTLED -> planned
                             TransactionStatus.PARTIALLY_SETTLED -> parseAmountToCents(partialText)
                             else -> 0L
                         }
-                        val inst = installmentsText.toIntOrNull()?.coerceIn(1, 120) ?: 1
+                        val inst = if (isEditing) 1 else (installmentsText.toIntOrNull()?.coerceIn(1, 120) ?: 1)
                         onSave(
-                            title, notes, type, status, planned, effective,
+                            title, notes, type, status, planned, effective, resolvedDateMillis,
                             selectedCategoryId, selectedAccountId, recurrence, inst
                         )
                     },
@@ -328,6 +506,22 @@ fun NewTransactionDialog(
             }
         }
     )
+
+    if (showQuickCategoryEditor && onCreateCategoryInline != null) {
+        CategoryEditorDialog(
+            initialType = type,
+            editingCategory = null,
+            existingCategories = categories,
+            onDismiss = { showQuickCategoryEditor = false },
+            onConfirm = { catName, catType, iconKey, colorHex ->
+                onCreateCategoryInline(catName, catType, iconKey, colorHex) { created ->
+                    type = created.type
+                    selectedCategoryId = created.id
+                }
+                showQuickCategoryEditor = false
+            }
+        )
+    }
 }
 
 @Composable

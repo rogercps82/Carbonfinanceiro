@@ -4,11 +4,13 @@ import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.PeriodFilterType
+import com.example.domain.model.PeriodStatus
 import com.example.domain.model.RecurrenceFrequency
 import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionStatus
@@ -67,6 +69,21 @@ enum class PdfReportSection(
         titlePt = "Indicadores Financeiros Históricos",
         shortLabelPt = "Indicadores",
         fileSlug = "indicadores"
+    ),
+    ANNUAL_CONSOLIDATED(
+        titlePt = "Relatório Anual Consolidado (Jan–Dez)",
+        shortLabelPt = "Anual Consolidado",
+        fileSlug = "anual_consolidado"
+    ),
+    YEAR_COMPARISON(
+        titlePt = "Comparativo Flexível entre Anos",
+        shortLabelPt = "Comparativo Anos",
+        fileSlug = "comparativo_anos"
+    ),
+    REIMBURSEMENTS_VEHICLES(
+        titlePt = "Veículos (WORK/PERSONAL) & Reembolsos",
+        shortLabelPt = "Veículos & Reemb.",
+        fileSlug = "veiculos_reembolsos"
     )
 }
 
@@ -129,6 +146,16 @@ enum class CsvExportDataset(
         titlePt = "Veículos, WORK/PERSONAL & Reembolsos",
         subtitlePt = "Custos veiculares, direitos a receber KM/Pedágio e ciclos semanais conciliados",
         fileSlug = "veiculos_reembolsos"
+    ),
+    ANNUAL_CONSOLIDATED(
+        titlePt = "Anual Consolidado (Jan–Dez)",
+        subtitlePt = "Grade fixa de 12 meses (janeiro a dezembro), totais, melhor/pior mês e média real",
+        fileSlug = "anual_consolidado"
+    ),
+    YEAR_COMPARISON(
+        titlePt = "Comparativo entre Anos",
+        subtitlePt = "Comparação flexível entre Ano A e Ano B, mesmo mês e modo YTD",
+        fileSlug = "comparativo_anos"
     )
 }
 
@@ -139,7 +166,8 @@ data class ReportExportContext(
     val transactions: List<TransactionEntity>,
     val generatedAtMillis: Long = System.currentTimeMillis(),
     val vehicleEvents: List<VehicleEventEntity> = emptyList(),
-    val reimbursements: List<ReimbursementEntity> = emptyList()
+    val reimbursements: List<ReimbursementEntity> = emptyList(),
+    val vehicles: List<VehicleEntity> = emptyList()
 ) {
     val accountMap: Map<String, AccountEntity> = accounts.associateBy { it.id }
     val categoryMap: Map<String, CategoryEntity> = categories.associateBy { it.id }
@@ -220,17 +248,17 @@ object ExportFormatting {
     }
 
     fun formatCsvPercent(value: Float?): String {
-        if (value == null) return ""
+        if (value == null || !value.isFinite()) return ""
         return String.format(ptBrLocale, "%.2f", value)
     }
 
     fun formatPercentDisplay(value: Float?): String {
-        if (value == null) return "—"
+        if (value == null || !value.isFinite()) return "—"
         return String.format(ptBrLocale, "%.1f%%", value)
     }
 
     fun formatSignedPercentDisplay(value: Float?): String {
-        if (value == null) return "—"
+        if (value == null || !value.isFinite()) return "—"
         val prefix = if (value > 0f) "+" else ""
         return "$prefix${String.format(ptBrLocale, "%.1f%%", value)}"
     }
@@ -254,6 +282,12 @@ object ExportFormatting {
         ReimbursementStatus.REQUESTED -> "Solicitado (A receber)"
         ReimbursementStatus.PARTIALLY_RECEIVED -> "Parcialmente recebido"
         ReimbursementStatus.RECEIVED -> "Recebido"
+    }
+
+    fun periodStatusLabelPt(status: PeriodStatus): String = when (status) {
+        PeriodStatus.OPEN -> "Aberto"
+        PeriodStatus.RECONCILED -> "Conciliado"
+        PeriodStatus.CLOSED -> "Fechado"
     }
 
     fun typeLabelPt(type: TransactionType): String = when (type) {

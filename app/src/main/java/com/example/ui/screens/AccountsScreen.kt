@@ -28,8 +28,16 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,18 +46,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
 import com.example.domain.model.AccountType
+import com.example.domain.model.AuditLogFormatter
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.PeriodStatus
 import com.example.ui.components.AnimatedEngravedCurrency
+import com.example.ui.components.CompetenceSelectorPlate
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.EngravedText
 import com.example.ui.components.FinancialTone
 import com.example.ui.components.JustifiedEngravedCurrency
+import com.example.ui.components.JustifiedKeyValueRow
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
+import com.example.ui.components.PeriodConferenceDialog
+import com.example.ui.components.ReopenPeriodDialog
 import com.example.ui.components.SteelAccent
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
@@ -62,13 +75,23 @@ fun AccountsScreen(
     onOpenNewAccount: () -> Unit,
     onOpenTransfer: () -> Unit,
     onUpdatePeriodStatus: (String, PeriodStatus) -> Unit,
+    onShiftMonth: (Int) -> Unit = {},
+    onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
+    onCloseOrReconcilePeriod: (String, PeriodStatus, String) -> Unit = { key, st, _ -> onUpdatePeriodStatus(key, st) },
+    onReopenPeriod: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
     val bankAccounts = remember(state.accounts) { state.accounts.filter { it.type != AccountType.CREDIT_CARD } }
     val creditCards = remember(state.accounts) { state.accounts.filter { it.type == AccountType.CREDIT_CARD } }
-    val currentMonthKey = remember { CurrencyFormatter.formatMonthKey(System.currentTimeMillis()) }
-    val currentPeriodStatus = state.periods.firstOrNull { it.periodKey == currentMonthKey }?.status ?: PeriodStatus.OPEN
+    val snapshot = state.monthlySnapshot
+    val selectedMonthKey = snapshot.periodKey
+    val currentPeriodStatus = snapshot.periodStatus
+    val closingSnapshot = state.selectedPeriodClosingSnapshot
+    val divergence = state.selectedPeriodDivergence
+
+    var pendingConferenceTarget by remember { mutableStateOf<PeriodStatus?>(null) }
+    var showReopenDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -175,13 +198,27 @@ fun AccountsScreen(
                 }
             }
 
-            // Financial Period Lock Management (Proteção de Períodos Fechados / Conciliados)
+            // Multi-Month Fechamento Mensal para Conferência & Proteção de Períodos
+            item {
+                CompetenceSelectorPlate(
+                    year = snapshot.year,
+                    monthOneBased = snapshot.monthOneBased,
+                    periodStatus = currentPeriodStatus,
+                    isPartialCurrentMonth = snapshot.isCurrentOngoingMonth,
+                    onPrevMonth = { onShiftMonth(-1) },
+                    onNextMonth = { onShiftMonth(1) },
+                    onSelectMonthYear = onSelectMonthYear,
+                    titlePrefix = "COMPETÊNCIA PARA FECHAMENTO"
+                )
+            }
+
             item {
                 MetallicSteelCard(
-                    accent = when (currentPeriodStatus) {
-                        PeriodStatus.CLOSED -> SteelAccent.AMBER
-                        PeriodStatus.RECONCILED -> SteelAccent.CYAN
-                        PeriodStatus.OPEN -> SteelAccent.NONE
+                    accent = when {
+                        divergence?.hasDivergence == true -> SteelAccent.AMBER
+                        currentPeriodStatus == PeriodStatus.CLOSED -> SteelAccent.AMBER
+                        currentPeriodStatus == PeriodStatus.RECONCILED -> SteelAccent.CYAN
+                        else -> SteelAccent.NONE
                     },
                     contentPadding = PaddingValues(18.dp),
                     modifier = Modifier.testTag("period_lock_card")
@@ -191,7 +228,10 @@ fun AccountsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = when (currentPeriodStatus) {
                                     PeriodStatus.CLOSED -> Icons.Default.Lock
@@ -209,12 +249,143 @@ fun AccountsScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 EngravedText(
-                                    text = "Proteção de Período (${CurrencyFormatter.formatMonthLabel(currentMonthKey)})",
+                                    text = "Fechamento Mensal (${snapshot.periodLabel})",
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 EngravedLabel(
-                                    text = "Alterações em períodos fechados ou conciliados exigem resolução manual explícita.",
+                                    text = "Conferência do mês $selectedMonthKey com snapshot imutável em auditoria.",
                                     style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+
+                    if (divergence?.hasDivergence == true) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DebossedWellBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("accounts_period_divergence_banner"),
+                            cornerRadius = 12.dp,
+                            accent = SteelAccent.AMBER,
+                            contentPadding = PaddingValues(11.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = colors.warningAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                EngravedLabel(
+                                    text = "Divergência Pós-Fechamento: ${divergence.divergenceMessages.joinToString(" • ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.warningAmber,
+                                    maxLines = 3
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Resumo atual da competência para conferência
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 12.dp,
+                        contentPadding = PaddingValues(12.dp)
+                    ) {
+                        EngravedLabel(
+                            text = "RESUMO ATUAL DA COMPETÊNCIA",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.telemetryCyan
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
+                        JustifiedKeyValueRow(
+                            label = "Receitas Efetivas / Previstas",
+                            value = "${CurrencyFormatter.formatCents(snapshot.incomeEffectiveCents)} / ${CurrencyFormatter.formatCents(snapshot.incomePlannedCents)}",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.POSITIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Despesas Efetivas / Previstas",
+                            value = "${CurrencyFormatter.formatCents(snapshot.expenseEffectiveCents)} / ${CurrencyFormatter.formatCents(snapshot.expensePlannedCents)}",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEGATIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Resultado Efetivo",
+                            value = CurrencyFormatter.formatCents(snapshot.netEffectiveCents, showPositiveSign = true),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = if (snapshot.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                            glowValue = true
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Pendências (A Receber / A Pagar / Reemb.)",
+                            value = "${CurrencyFormatter.formatCents(snapshot.receivableInMonthCents)} / ${CurrencyFormatter.formatCents(snapshot.payableInMonthCents)} / ${CurrencyFormatter.formatCents(snapshot.pendingReimbursementsInMonthCents)}",
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
+                            valueTone = if (snapshot.hasPendingItems) FinancialTone.WARNING else FinancialTone.POSITIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Itens em aberto • Cancelados",
+                            value = "${snapshot.openItemsCount} • ${snapshot.cancelledItemsCount}",
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall
+                        )
+                    }
+
+                    if (closingSnapshot != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DebossedWellBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("latest_closing_snapshot_well"),
+                            cornerRadius = 12.dp,
+                            accent = SteelAccent.CYAN,
+                            contentPadding = PaddingValues(12.dp)
+                        ) {
+                            EngravedLabel(
+                                text = "ÚLTIMO SNAPSHOT CONGELADO (${CurrencyFormatter.formatShortDate(closingSnapshot.snapshotTimestampMillis)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.telemetryCyan
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            JustifiedKeyValueRow(
+                                label = "Rec. / Desp. / Líq. congelado",
+                                value = "${CurrencyFormatter.formatCents(closingSnapshot.effectiveIncomeCents)} / ${CurrencyFormatter.formatCents(closingSnapshot.effectiveExpenseCents)} / ${CurrencyFormatter.formatCents(closingSnapshot.netEffectiveCents, showPositiveSign = true)}",
+                                labelStyle = MaterialTheme.typography.labelSmall,
+                                valueStyle = MaterialTheme.typography.labelSmall,
+                                valueTone = FinancialTone.TELEMETRY
+                            )
+                            if (closingSnapshot.note.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(3.dp))
+                                EngravedLabel(
+                                    text = "Obs.: ${closingSnapshot.note}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.selectedPeriodAuditLogs.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        EngravedLabel(
+                            text = "AUDITORIA DA COMPETÊNCIA (${state.selectedPeriodAuditLogs.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.steelHighlight
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            state.selectedPeriodAuditLogs.take(3).forEach { log ->
+                                EngravedLabel(
+                                    text = "• ${CurrencyFormatter.formatShortDate(log.timestampMillis)}: ${AuditLogFormatter.formatHeadline(log.summary)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted,
                                     maxLines = 2
                                 )
                             }
@@ -226,38 +397,109 @@ fun AccountsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MetallicFilterChip(
-                            label = "Aberto",
-                            selected = currentPeriodStatus == PeriodStatus.OPEN,
-                            accentColor = colors.incomeGreen,
-                            onClick = { onUpdatePeriodStatus(currentMonthKey, PeriodStatus.OPEN) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("period_status_open")
-                        )
-                        MetallicFilterChip(
-                            label = "Conciliado",
-                            selected = currentPeriodStatus == PeriodStatus.RECONCILED,
-                            accentColor = colors.telemetryCyan,
-                            onClick = { onUpdatePeriodStatus(currentMonthKey, PeriodStatus.RECONCILED) },
+                        MetallicButton(
+                            text = if (currentPeriodStatus == PeriodStatus.RECONCILED) "Conciliado" else "Conciliar",
+                            icon = Icons.Default.VerifiedUser,
+                            tone = FinancialTone.TELEMETRY,
+                            enabled = currentPeriodStatus != PeriodStatus.RECONCILED,
+                            onClick = { pendingConferenceTarget = PeriodStatus.RECONCILED },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("period_status_reconciled")
                         )
-                        MetallicFilterChip(
-                            label = "Fechado",
-                            selected = currentPeriodStatus == PeriodStatus.CLOSED,
-                            accentColor = colors.warningAmber,
-                            onClick = { onUpdatePeriodStatus(currentMonthKey, PeriodStatus.CLOSED) },
+                        MetallicButton(
+                            text = if (currentPeriodStatus == PeriodStatus.CLOSED) "Fechado" else "Fechar Mês",
+                            icon = Icons.Default.Lock,
+                            tone = FinancialTone.WARNING,
+                            enabled = currentPeriodStatus != PeriodStatus.CLOSED,
+                            onClick = { pendingConferenceTarget = PeriodStatus.CLOSED },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("period_status_closed")
                         )
                     }
+
+                    if (currentPeriodStatus != PeriodStatus.OPEN) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        MetallicButton(
+                            text = "Reabrir Período (Auditado)",
+                            icon = Icons.Default.LockOpen,
+                            tone = FinancialTone.POSITIVE,
+                            onClick = { showReopenDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("period_status_open")
+                        )
+                    }
+
+                    if (state.periods.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        EngravedDivider()
+                        Spacer(modifier = Modifier.height(10.dp))
+                        EngravedLabel(
+                            text = "PERÍODOS REGISTRADOS (${state.periods.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.telemetryCyan
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.periods.sortedByDescending { it.periodKey }.forEach { period ->
+                                val parsed = period.periodKey.split("-")
+                                val pYear = parsed.getOrNull(0)?.toIntOrNull()
+                                val pMonth = parsed.getOrNull(1)?.toIntOrNull()
+                                val chipAccent = when (period.status) {
+                                    PeriodStatus.CLOSED -> colors.warningAmber
+                                    PeriodStatus.RECONCILED -> colors.telemetryCyan
+                                    PeriodStatus.OPEN -> colors.incomeGreen
+                                }
+                                MetallicFilterChip(
+                                    label = "${CurrencyFormatter.formatMonthLabel(period.periodKey)} (${period.status.name.take(4)})",
+                                    selected = period.periodKey == selectedMonthKey,
+                                    accentColor = chipAccent,
+                                    onClick = {
+                                        if (pYear != null && pMonth != null) {
+                                            onSelectMonthYear(pYear, pMonth)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("period_chip_saved_${period.periodKey}")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             item { Spacer(modifier = Modifier.height(20.dp)) }
+        }
+
+        pendingConferenceTarget?.let { targetStatus ->
+            PeriodConferenceDialog(
+                snapshot = snapshot,
+                targetStatus = targetStatus,
+                currentDivergence = divergence,
+                onDismiss = { pendingConferenceTarget = null },
+                onConfirm = { note ->
+                    pendingConferenceTarget = null
+                    onCloseOrReconcilePeriod(selectedMonthKey, targetStatus, note)
+                }
+            )
+        }
+
+        if (showReopenDialog) {
+            ReopenPeriodDialog(
+                periodKey = selectedMonthKey,
+                currentStatus = currentPeriodStatus,
+                onDismiss = { showReopenDialog = false },
+                onConfirm = { reason ->
+                    showReopenDialog = false
+                    onReopenPeriod(selectedMonthKey, reason)
+                }
+            )
         }
     }
 }

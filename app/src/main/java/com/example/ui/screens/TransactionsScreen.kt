@@ -28,12 +28,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,12 +55,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TransactionEntity
 import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.PeriodStatus
 import com.example.domain.model.RecurrenceFrequency
+import com.example.domain.model.SyncState
 import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.rules.FinancialRulesEngine
 import com.example.ui.components.CashFlowTimelineChart3D
+import com.example.ui.components.CompetenceSelectorPlate
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
@@ -75,6 +87,12 @@ fun TransactionsScreen(
     state: FinanceUiState,
     onOpenNewTransaction: (TransactionType) -> Unit,
     onSettleRemaining: (TransactionEntity) -> Unit,
+    onEditTransaction: (TransactionEntity) -> Unit = {},
+    onDeleteTransaction: (TransactionEntity) -> Unit = {},
+    onOpenHistory: (TransactionEntity) -> Unit = {},
+    onOpenManageCategories: (TransactionType) -> Unit = {},
+    onShiftMonth: (Int) -> Unit = {},
+    onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -145,6 +163,18 @@ fun TransactionsScreen(
             }
 
             item {
+                CompetenceSelectorPlate(
+                    year = state.monthlySnapshot.year,
+                    monthOneBased = state.monthlySnapshot.monthOneBased,
+                    periodStatus = state.monthlySnapshot.periodStatus,
+                    isPartialCurrentMonth = state.monthlySnapshot.isCurrentOngoingMonth,
+                    onPrevMonth = { onShiftMonth(-1) },
+                    onNextMonth = { onShiftMonth(1) },
+                    onSelectMonthYear = onSelectMonthYear
+                )
+            }
+
+            item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -165,6 +195,20 @@ fun TransactionsScreen(
                             modifier = Modifier.testTag("tx_tab_${tab.name.lowercase()}")
                         )
                     }
+                    MetallicFilterChip(
+                        label = "Categorias",
+                        selected = false,
+                        accentColor = colors.telemetryCyan,
+                        onClick = {
+                            val defaultCatTab = if (selectedTab == TxTab.INCOME) {
+                                TransactionType.INCOME
+                            } else {
+                                TransactionType.EXPENSE
+                            }
+                            onOpenManageCategories(defaultCatTab)
+                        },
+                        modifier = Modifier.testTag("tx_manage_categories_chip")
+                    )
                 }
             }
 
@@ -351,7 +395,10 @@ fun TransactionsScreen(
                             categoryName = catName,
                             accountName = accName,
                             isPeriodLocked = isLocked,
-                            onSettleRemaining = { onSettleRemaining(tx) }
+                            onSettleRemaining = { onSettleRemaining(tx) },
+                            onEdit = { onEditTransaction(tx) },
+                            onDelete = { onDeleteTransaction(tx) },
+                            onViewHistory = { onOpenHistory(tx) }
                         )
                     }
                 }
@@ -368,9 +415,17 @@ private fun TransactionMetallicRow(
     categoryName: String,
     accountName: String,
     isPeriodLocked: Boolean,
-    onSettleRemaining: () -> Unit
+    onSettleRemaining: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onViewHistory: () -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    var showMenu by remember { mutableStateOf(false) }
+    val isProtectedExternal = tx.externalSource != ExternalSourceSystem.MANUAL ||
+        tx.syncState != SyncState.LOCAL_ONLY ||
+        tx.reimbursementId != null ||
+        tx.vehicleId != null
     val accent = when (tx.type) {
         TransactionType.INCOME -> SteelAccent.EMERALD
         TransactionType.EXPENSE -> SteelAccent.CRIMSON
@@ -420,6 +475,15 @@ private fun TransactionMetallicRow(
                             modifier = Modifier.size(14.dp)
                         )
                     }
+                    if (isProtectedExternal) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Lançamento vinculado / protegido",
+                            tint = colors.telemetryCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 EngravedLabel(
@@ -428,25 +492,92 @@ private fun TransactionMetallicRow(
                     color = colors.textMuted
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                val signedCents = if (tx.type == TransactionType.EXPENSE) -tx.plannedAmountCents else tx.plannedAmountCents
-                DebossedWellBox(
-                    modifier = Modifier.width(124.dp),
-                    cornerRadius = 10.dp,
-                    accent = accent,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
-                ) {
-                    JustifiedEngravedCurrency(
-                        amountCents = signedCents,
-                        showPositiveSign = tx.type == TransactionType.INCOME,
-                        style = NumericCompactStyle,
-                        tone = tone,
-                        glowEnabled = true
-                    )
+            Spacer(modifier = Modifier.width(6.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Column(horizontalAlignment = Alignment.End) {
+                    val signedCents = if (tx.type == TransactionType.EXPENSE) -tx.plannedAmountCents else tx.plannedAmountCents
+                    DebossedWellBox(
+                        modifier = Modifier.width(120.dp),
+                        cornerRadius = 10.dp,
+                        accent = accent,
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                    ) {
+                        JustifiedEngravedCurrency(
+                            amountCents = signedCents,
+                            showPositiveSign = tx.type == TransactionType.INCOME,
+                            style = NumericCompactStyle,
+                            tone = tone,
+                            glowEnabled = true
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    StatusTagPill(status = tx.status)
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                StatusTagPill(status = tx.status)
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("tx_menu_${tx.id.take(8)}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Ações do lançamento ${tx.title}",
+                            tint = colors.textSecondary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        modifier = Modifier.background(colors.graphiteElevated)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Editar", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = colors.telemetryCyan
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onEdit()
+                            },
+                            modifier = Modifier.testTag("tx_action_edit_${tx.id.take(8)}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Consultar histórico", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = colors.steelHighlight
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onViewHistory()
+                            },
+                            modifier = Modifier.testTag("tx_action_history_${tx.id.take(8)}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Excluir", color = colors.expenseRedBright) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.expenseRedBright
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("tx_action_delete_${tx.id.take(8)}")
+                        )
+                    }
+                }
             }
         }
 
@@ -476,7 +607,7 @@ private fun TransactionMetallicRow(
                     if (!tx.reimbursementId.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         EngravedLabel(
-                            text = "Vinculado a Reembolso (fluxo único)",
+                            text = "Vinculado a Reembolso",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.telemetryCyan
                         )

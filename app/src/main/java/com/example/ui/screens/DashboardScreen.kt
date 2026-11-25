@@ -56,13 +56,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.GeneralAccumulatedSummary
+import com.example.domain.model.MonthOverMonthComparison
+import com.example.domain.model.MonthlyControlSnapshot
+import com.example.domain.model.PeriodDivergenceReport
 import com.example.domain.model.PeriodFilterType
+import com.example.domain.model.PeriodStatus
 import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.WeeklyReimbursementCycle
 import com.example.ui.components.AnimatedEngravedCurrency
 import com.example.ui.components.CashFlowTimelineChart3D
 import com.example.ui.components.CategoryDonutChart3D
+import com.example.ui.components.CompetenceSelectorPlate
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
@@ -92,6 +98,8 @@ fun DashboardScreen(
     onLoadDemo: () -> Unit,
     onClearDemo: () -> Unit,
     onNavigateToVehicles: () -> Unit,
+    onShiftMonth: (Int) -> Unit = {},
+    onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -189,6 +197,19 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Direct Month & Year Competence Selector synchronized across all screens
+            item {
+                CompetenceSelectorPlate(
+                    year = state.monthlySnapshot.year,
+                    monthOneBased = state.monthlySnapshot.monthOneBased,
+                    periodStatus = state.monthlySnapshot.periodStatus,
+                    isPartialCurrentMonth = state.monthlySnapshot.isCurrentOngoingMonth,
+                    onPrevMonth = { onShiftMonth(-1) },
+                    onNextMonth = { onShiftMonth(1) },
+                    onSelectMonthYear = onSelectMonthYear
+                )
             }
 
             // Period Filter Bar (Diário, Semanal, Mensal, Anual, Personalizado)
@@ -477,6 +498,24 @@ fun DashboardScreen(
                             .testTag("kpi_receivable_card")
                     )
                 }
+            }
+
+            // Stage 2: Resultado Individual do Mês Selecionado
+            item {
+                MonthlyIndividualResultCard(
+                    snapshot = state.monthlySnapshot,
+                    divergence = state.selectedPeriodDivergence
+                )
+            }
+
+            // Stage 2: Comparativo Mês Atual vs Mês Anterior (MoM)
+            item {
+                MonthOverMonthComparisonCard(comparison = state.momComparison)
+            }
+
+            // Stage 2: Acumulado Geral Histórico (Visualmente Separado do Mês)
+            item {
+                GeneralAccumulatedCard(accumulated = state.generalAccumulated)
             }
 
             // 7. Despesas por Categoria (3D Donut Chart inside recessed carbon-fiber instrument display)
@@ -1027,3 +1066,432 @@ private fun PerformanceMetricCell(
         )
     }
 }
+
+@Composable
+private fun MonthlyIndividualResultCard(
+    snapshot: MonthlyControlSnapshot,
+    divergence: PeriodDivergenceReport?
+) {
+    val colors = LocalVexFinColors.current
+    val netTone = if (snapshot.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+    val accent = when {
+        divergence?.hasDivergence == true -> SteelAccent.AMBER
+        snapshot.periodStatus == PeriodStatus.CLOSED -> SteelAccent.AMBER
+        snapshot.netEffectiveCents >= 0L -> SteelAccent.EMERALD
+        else -> SteelAccent.CRIMSON
+    }
+
+    MetallicSteelCard(
+        modifier = Modifier.testTag("monthly_individual_result_card"),
+        accent = accent,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionPlateHeader(
+                title = "Resultado Individual (${snapshot.periodLabel})",
+                subtitle = "Competência ${snapshot.periodKey} • Status: ${snapshot.periodStatus.name}",
+                icon = Icons.Default.CalendarMonth,
+                modifier = Modifier.weight(1f)
+            )
+            if (snapshot.isCurrentOngoingMonth) {
+                EngravedLabel(
+                    text = "${snapshot.elapsedDaysInMonth}/${snapshot.totalDaysInMonth}d",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.warningAmber
+                )
+            }
+        }
+
+        if (divergence?.hasDivergence == true) {
+            Spacer(modifier = Modifier.height(10.dp))
+            DebossedWellBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("monthly_divergence_banner"),
+                cornerRadius = 12.dp,
+                accent = SteelAccent.AMBER,
+                contentPadding = PaddingValues(11.dp)
+            ) {
+                EngravedText(
+                    text = "Divergência Pós-Fechamento Detectada",
+                    style = MaterialTheme.typography.labelMedium,
+                    tone = FinancialTone.WARNING
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                EngravedLabel(
+                    text = divergence.divergenceMessages.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.warningAmber,
+                    maxLines = 3
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DebossedWellBox(
+                modifier = Modifier.weight(1f),
+                cornerRadius = 12.dp,
+                accent = SteelAccent.EMERALD,
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                EngravedLabel(text = "RECEITAS DO MÊS", style = MaterialTheme.typography.labelSmall, color = colors.incomeGreen)
+                Spacer(modifier = Modifier.height(4.dp))
+                JustifiedKeyValueRow(
+                    label = "Efetivas",
+                    value = CurrencyFormatter.formatCents(snapshot.incomeEffectiveCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = FinancialTone.POSITIVE
+                )
+                JustifiedKeyValueRow(
+                    label = "Previstas",
+                    value = CurrencyFormatter.formatCents(snapshot.incomePlannedCents),
+                    valueStyle = NumericCompactStyle
+                )
+                if (snapshot.incomePartiallySettledEffectiveCents > 0L) {
+                    JustifiedKeyValueRow(
+                        label = "Parciais (pago)",
+                        value = CurrencyFormatter.formatCents(snapshot.incomePartiallySettledEffectiveCents),
+                        valueStyle = NumericCompactStyle,
+                        valueTone = FinancialTone.TELEMETRY
+                    )
+                }
+                JustifiedKeyValueRow(
+                    label = "A receber",
+                    value = CurrencyFormatter.formatCents(snapshot.incomePendingCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = if (snapshot.incomePendingCents > 0L) FinancialTone.WARNING else FinancialTone.NEUTRAL
+                )
+            }
+            DebossedWellBox(
+                modifier = Modifier.weight(1f),
+                cornerRadius = 12.dp,
+                accent = SteelAccent.CRIMSON,
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                EngravedLabel(text = "DESPESAS DO MÊS", style = MaterialTheme.typography.labelSmall, color = colors.expenseRedBright)
+                Spacer(modifier = Modifier.height(4.dp))
+                JustifiedKeyValueRow(
+                    label = "Efetivas",
+                    value = CurrencyFormatter.formatCents(snapshot.expenseEffectiveCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = FinancialTone.NEGATIVE
+                )
+                JustifiedKeyValueRow(
+                    label = "Previstas",
+                    value = CurrencyFormatter.formatCents(snapshot.expensePlannedCents),
+                    valueStyle = NumericCompactStyle
+                )
+                if (snapshot.expensePartiallySettledEffectiveCents > 0L) {
+                    JustifiedKeyValueRow(
+                        label = "Parciais (pago)",
+                        value = CurrencyFormatter.formatCents(snapshot.expensePartiallySettledEffectiveCents),
+                        valueStyle = NumericCompactStyle,
+                        valueTone = FinancialTone.WARNING
+                    )
+                }
+                JustifiedKeyValueRow(
+                    label = "Vencidas",
+                    value = CurrencyFormatter.formatCents(snapshot.expenseOverduePendingCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = if (snapshot.expenseOverduePendingCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 12.dp,
+            accent = if (snapshot.netEffectiveCents >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            JustifiedKeyValueRow(
+                label = "Resultado Efetivo do Mês",
+                value = CurrencyFormatter.formatCents(snapshot.netEffectiveCents, showPositiveSign = true),
+                valueStyle = NumericCompactStyle,
+                valueTone = netTone,
+                glowValue = true
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            JustifiedKeyValueRow(
+                label = "Resultado Projetado (Projeção)",
+                value = CurrencyFormatter.formatCents(snapshot.netProjectedCents, showPositiveSign = true),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEUTRAL
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "A Receber no mês / Reemb. pend.",
+                value = "${CurrencyFormatter.formatCents(snapshot.receivableInMonthCents)} / ${CurrencyFormatter.formatCents(snapshot.pendingReimbursementsInMonthCents)}",
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
+            JustifiedKeyValueRow(
+                label = "A Pagar no mês • Itens em aberto",
+                value = "${CurrencyFormatter.formatCents(snapshot.payableInMonthCents)} • ${snapshot.openItemsCount}",
+                valueStyle = NumericCompactStyle,
+                valueTone = if (snapshot.payableInMonthCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonthOverMonthComparisonCard(comparison: MonthOverMonthComparison) {
+    val colors = LocalVexFinColors.current
+    MetallicSteelCard(
+        modifier = Modifier.testTag("mom_comparison_card"),
+        accent = SteelAccent.CYAN,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        SectionPlateHeader(
+            title = "Comparativo Mensal (MoM)",
+            subtitle = "${comparison.currentPeriodLabel} vs ${comparison.previousPeriodLabel}",
+            icon = Icons.AutoMirrored.Filled.CompareArrows
+        )
+
+        if (comparison.isPartialCurrentMonth && !comparison.partialNotice.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            DebossedWellBox(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 11.dp,
+                accent = SteelAccent.AMBER,
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                EngravedLabel(
+                    text = "MÊS EM ANDAMENTO • ${comparison.partialNotice}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.warningAmber,
+                    maxLines = 3
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 12.dp,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            MoMRow(
+                label = "Receitas Efetivas",
+                currentCents = comparison.currentIncomeEffectiveCents,
+                previousCents = comparison.previousIncomeEffectiveCents,
+                diffCents = comparison.incomeDiffCents,
+                diffPercent = comparison.incomeDiffPercent,
+                positiveIsGood = true
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+            MoMRow(
+                label = "Despesas Efetivas",
+                currentCents = comparison.currentExpenseEffectiveCents,
+                previousCents = comparison.previousExpenseEffectiveCents,
+                diffCents = comparison.expenseDiffCents,
+                diffPercent = comparison.expenseDiffPercent,
+                positiveIsGood = false
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+            MoMRow(
+                label = "Resultado Líquido",
+                currentCents = comparison.currentNetEffectiveCents,
+                previousCents = comparison.previousNetEffectiveCents,
+                diffCents = comparison.netDiffCents,
+                diffPercent = comparison.netDiffPercent,
+                positiveIsGood = true
+            )
+        }
+
+        if (comparison.isPartialCurrentMonth && comparison.mtdDaysCompared > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            DebossedWellBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mom_mtd_well"),
+                cornerRadius = 12.dp,
+                accent = SteelAccent.CYAN,
+                contentPadding = PaddingValues(11.dp)
+            ) {
+                EngravedLabel(
+                    text = "PROPORCIONAL EQUIVALENTE (ATÉ DIA ${comparison.mtdDaysCompared})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.telemetryCyan
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                JustifiedKeyValueRow(
+                    label = "Receitas MTD (${comparison.currentPeriodLabel} vs ${comparison.previousPeriodLabel})",
+                    value = "${CurrencyFormatter.formatCents(comparison.mtdCurrentIncomeCents)} vs ${CurrencyFormatter.formatCents(comparison.mtdPreviousIncomeCents)} (${comparison.mtdIncomeDiffPercent?.let { String.format("%+.1f%%", it) } ?: "Sem base anterior"})",
+                    valueStyle = MaterialTheme.typography.labelSmall,
+                    valueTone = FinancialTone.TELEMETRY
+                )
+                JustifiedKeyValueRow(
+                    label = "Despesas MTD (${comparison.currentPeriodLabel} vs ${comparison.previousPeriodLabel})",
+                    value = "${CurrencyFormatter.formatCents(comparison.mtdCurrentExpenseCents)} vs ${CurrencyFormatter.formatCents(comparison.mtdPreviousExpenseCents)} (${comparison.mtdExpenseDiffPercent?.let { String.format("%+.1f%%", it) } ?: "Sem base anterior"})",
+                    valueStyle = MaterialTheme.typography.labelSmall,
+                    valueTone = FinancialTone.NEUTRAL
+                )
+                JustifiedKeyValueRow(
+                    label = "Líquido MTD",
+                    value = "${CurrencyFormatter.formatCents(comparison.mtdCurrentNetCents, showPositiveSign = true)} vs ${CurrencyFormatter.formatCents(comparison.mtdPreviousNetCents, showPositiveSign = true)}",
+                    valueStyle = MaterialTheme.typography.labelSmall,
+                    valueTone = if (comparison.mtdCurrentNetCents >= comparison.mtdPreviousNetCents) FinancialTone.POSITIVE else FinancialTone.WARNING
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoMRow(
+    label: String,
+    currentCents: Long,
+    previousCents: Long,
+    diffCents: Long,
+    diffPercent: Float?,
+    positiveIsGood: Boolean
+) {
+    val pctLabel = diffPercent?.let { String.format("%+.1f%%", it) } ?: "Sem base anterior"
+    val diffTone = when {
+        diffCents == 0L -> FinancialTone.NEUTRAL
+        diffCents > 0L -> if (positiveIsGood) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+        else -> if (positiveIsGood) FinancialTone.NEGATIVE else FinancialTone.POSITIVE
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        JustifiedKeyValueRow(
+            label = label,
+            value = "${CurrencyFormatter.formatCents(currentCents)} vs ${CurrencyFormatter.formatCents(previousCents)}",
+            valueStyle = NumericCompactStyle,
+            valueTone = FinancialTone.NEUTRAL
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        JustifiedKeyValueRow(
+            label = "Variação (R$ / %)",
+            value = "${CurrencyFormatter.formatCents(diffCents, showPositiveSign = true)} • $pctLabel",
+            labelStyle = MaterialTheme.typography.labelSmall,
+            valueStyle = MaterialTheme.typography.labelSmall,
+            valueTone = diffTone
+        )
+    }
+}
+
+@Composable
+private fun GeneralAccumulatedCard(accumulated: GeneralAccumulatedSummary) {
+    val colors = LocalVexFinColors.current
+    MetallicSteelCard(
+        modifier = Modifier.testTag("general_accumulated_card"),
+        accent = SteelAccent.CYAN,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        EngravedLabel(
+            text = "VISÃO GLOBAL • INDEPENDENTE DO MÊS SELECIONADO",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.telemetryCyan
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        EngravedText(
+            text = "Acumulado Geral Histórico",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Sub-block A: Acumulado Operacional Histórico
+        DebossedWellBox(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("accumulated_operational_well"),
+            cornerRadius = 13.dp,
+            accent = if (accumulated.accumulatedOperationalNetCents >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "A. ACUMULADO OPERACIONAL HISTÓRICO",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            JustifiedKeyValueRow(
+                label = "Receitas Efetivas Acumuladas",
+                value = CurrencyFormatter.formatCents(accumulated.accumulatedEffectiveIncomeCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Despesas Efetivas Acumuladas",
+                value = CurrencyFormatter.formatCents(accumulated.accumulatedEffectiveExpenseCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "Resultado Operacional Acumulado",
+                value = CurrencyFormatter.formatCents(accumulated.accumulatedOperationalNetCents, showPositiveSign = true),
+                valueStyle = NumericCompactStyle,
+                valueTone = if (accumulated.accumulatedOperationalNetCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                glowValue = true
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Sub-block B: Saldo Atual Consolidado & Posição Global
+        DebossedWellBox(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("accumulated_consolidated_well"),
+            cornerRadius = 13.dp,
+            accent = SteelAccent.CYAN,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "B. SALDO ATUAL CONSOLIDADO",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            JustifiedKeyValueRow(
+                label = "Saldo Líquido Consolidado (Contas)",
+                value = CurrencyFormatter.formatCents(accumulated.consolidatedBalanceCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = if (accumulated.consolidatedBalanceCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                glowValue = true
+            )
+            JustifiedKeyValueRow(
+                label = "Contas a Receber Globais",
+                value = CurrencyFormatter.formatCents(accumulated.globalAccountsReceivableCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Reembolsos Pendentes Globais",
+                value = CurrencyFormatter.formatCents(accumulated.globalPendingReimbursementsCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.WARNING
+            )
+            JustifiedKeyValueRow(
+                label = "Contas a Pagar Globais",
+                value = CurrencyFormatter.formatCents(accumulated.globalAccountsPayableCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+        }
+    }
+}
+

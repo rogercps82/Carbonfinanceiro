@@ -44,12 +44,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TransactionEntity
+import com.example.domain.model.AnnualConsolidatedReport
 import com.example.domain.model.BalanceEvolutionReport
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.DreReport
 import com.example.domain.model.EvolutionComparisonReport
 import com.example.domain.model.EvolutionWindowMonths
 import com.example.domain.model.HistoricalIndicatorsReport
+import com.example.domain.model.PeriodStatus
 import com.example.domain.model.ProjectedCashFlowReport
 import com.example.domain.model.ProjectionHorizonDays
 import com.example.domain.model.RecurringExpensesReport
@@ -61,6 +63,7 @@ import com.example.domain.model.TopExpensesLimit
 import com.example.domain.model.TopExpensesReport
 import com.example.domain.model.TrendDirection
 import com.example.domain.model.VehicleReconciliationReport
+import com.example.domain.model.YearComparisonReport
 import com.example.ui.components.BalanceEvolutionLineChart3D
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
@@ -357,6 +360,15 @@ fun EvolutionComparisonSection(
                     value = CurrencyFormatter.formatCents(evolution.yoyPreviousExpenseCents),
                     valueStyle = NumericCompactStyle
                 )
+                if (evolution.yoyIsYtd) {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    EngravedLabel(
+                        text = "Comparação equivalente ${evolution.yoyPeriodScopeLabel} (mesmo intervalo nos dois anos).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 2
+                    )
+                }
             }
         }
     }
@@ -610,6 +622,17 @@ fun RecurringExpensesSection(
         )
         Spacer(modifier = Modifier.height(12.dp))
 
+        val fixedShareSub = if (report.hasExpenseBase) {
+            "${String.format("%.1f%%", report.fixedShareOfExpensesPercent)} desp."
+        } else {
+            "Sem base"
+        }
+        val variableShareSub = if (report.hasExpenseBase) {
+            "${String.format("%.1f%%", report.variableShareOfExpensesPercent)} desp."
+        } else {
+            "Sem base"
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -617,14 +640,14 @@ fun RecurringExpensesSection(
             CompactMetricWell(
                 label = "FIXAS / RECORRENTES",
                 value = CurrencyFormatter.formatCents(report.fixedTotalCents),
-                sub = "${report.recurringCount} itens (${String.format("%.1f%%", report.fixedShareOfExpensesPercent)} desp.)",
+                sub = "${report.recurringCount} itens ($fixedShareSub)",
                 tone = FinancialTone.WARNING,
                 modifier = Modifier.weight(1f)
             )
             CompactMetricWell(
                 label = "VARIÁVEIS",
                 value = CurrencyFormatter.formatCents(report.variableTotalCents),
-                sub = "${report.variableCount} lançamentos",
+                sub = "${report.variableCount} lanç. ($variableShareSub)",
                 tone = FinancialTone.NEUTRAL,
                 modifier = Modifier.weight(1f)
             )
@@ -975,7 +998,15 @@ fun VehicleReconciliationSection(
             subtitle = "Conciliação do período $periodSummaryLabel • Direitos a receber separados do caixa",
             icon = Icons.Default.DirectionsCar
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        EngravedLabel(
+            text = "${reconciliation.groupingCriterionLabel} • Caixa/DRE usa data efetiva de liquidação",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.telemetryCyan,
+            maxLines = 2,
+            modifier = Modifier.testTag("vehicle_reconciliation_competency_label")
+        )
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Accounts Receivable vs Effective Receipts Summary
         DebossedWellBox(
@@ -1015,7 +1046,7 @@ fun VehicleReconciliationSection(
             EngravedDivider()
             Spacer(modifier = Modifier.height(4.dp))
             JustifiedKeyValueRow(
-                label = "No período • Pendente (PENDING_DUE)",
+                label = "No período • Não solicitado (PENDING_DUE)",
                 value = CurrencyFormatter.formatCents(reconciliation.pendingUnrequestedCents),
                 valueStyle = NumericCompactStyle,
                 valueTone = FinancialTone.WARNING
@@ -1028,14 +1059,20 @@ fun VehicleReconciliationSection(
             )
             if (reconciliation.partiallyReceivedDueCents > 0L) {
                 JustifiedKeyValueRow(
-                    label = "No período • Parcial (Pago / Restante)",
+                    label = "No período • Parcial (Pago / Pendente)",
                     value = "${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPaidCents)} / ${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPendingCents)}",
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.WARNING
                 )
             }
             JustifiedKeyValueRow(
-                label = "No período • Efetivamente recebido",
+                label = "No período • Pendente líquido total",
+                value = CurrencyFormatter.formatCents(reconciliation.netPendingCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = if (reconciliation.netPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "No período • Efetivamente recebido (separado)",
                 value = CurrencyFormatter.formatCents(reconciliation.effectivelyReceivedCents),
                 valueStyle = NumericCompactStyle,
                 valueTone = FinancialTone.POSITIVE
@@ -1104,6 +1141,45 @@ fun VehicleReconciliationSection(
             )
         }
 
+        if (reconciliation.byVehicle.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            DebossedWellBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vehicle_reconciliation_by_vehicle_box"),
+                cornerRadius = 13.dp,
+                accent = SteelAccent.AMBER,
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                EngravedLabel(
+                    text = "CONCILIAÇÃO POR VEÍCULO ($periodSummaryLabel)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.telemetryCyan
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    reconciliation.byVehicle.forEach { v ->
+                        EngravedText(
+                            text = "${v.vehicleLabel} (${v.eventCount} evento(s) • ${String.format("%.1f", v.totalDistanceKm)} km)",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        JustifiedKeyValueRow(
+                            label = "WORK / Pessoal",
+                            value = "${CurrencyFormatter.formatCents(v.workCents)} / ${CurrencyFormatter.formatCents(v.personalCents)}",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Reemb. Devido / Receb. / Pend.",
+                            value = "${CurrencyFormatter.formatCents(v.reimbursementDueCents)} / ${CurrencyFormatter.formatCents(v.reimbursementReceivedCents)} / ${CurrencyFormatter.formatCents(v.reimbursementPendingCents)}",
+                            valueStyle = NumericCompactStyle,
+                            valueTone = if (v.reimbursementPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
+                        )
+                    }
+                }
+            }
+        }
+
         if (reconciliation.items.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
             EngravedLabel(
@@ -1148,15 +1224,29 @@ fun VehicleReconciliationSection(
                         } else {
                             "Pedágio${row.tollSource?.let { " • $it" } ?: ""}"
                         }
+                        val vehicleTag = row.vehicleLabel.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
                         EngravedLabel(
-                            text = "$originDetail • Comp.: ${CurrencyFormatter.formatShortDate(row.competencyDateMillis)} • Prev. Sexta: ${CurrencyFormatter.formatShortDate(row.expectedPaymentDateMillis)}",
+                            text = "$originDetail$vehicleTag • Comp. evento: ${CurrencyFormatter.formatShortDate(row.competencyDateMillis)} • Prev. Sexta: ${CurrencyFormatter.formatShortDate(row.expectedPaymentDateMillis)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted,
                             maxLines = 2
                         )
-                        if (row.receiptDateMillis != null) {
+                        val requestLabel = when {
+                            row.requestDateMillis != null -> "Solicitado em: ${CurrencyFormatter.formatShortDate(row.requestDateMillis)}"
+                            row.status == ReimbursementStatus.PENDING_DUE -> null
+                            else -> "Solicitação: Indisponível (sem registro original)"
+                        }
+                        if (requestLabel != null) {
                             EngravedLabel(
-                                text = "Recebido em: ${CurrencyFormatter.formatShortDate(row.receiptDateMillis)}",
+                                text = requestLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (row.requestDateMillis != null) colors.telemetryCyan else colors.textMuted
+                            )
+                        }
+                        if (row.receiptDateMillis != null) {
+                            val installmentsNote = if (row.receiptInstallmentCount > 1) " (${row.receiptInstallmentCount} parcelas)" else ""
+                            EngravedLabel(
+                                text = "Recebido em (caixa): ${CurrencyFormatter.formatShortDate(row.receiptDateMillis)}$installmentsNote",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.incomeGreen
                             )
@@ -1174,3 +1264,557 @@ fun VehicleReconciliationSection(
         }
     }
 }
+
+@Composable
+fun AnnualConsolidatedSection(
+    annual: AnnualConsolidatedReport,
+    regime: ReportRegime,
+    onSelectMonth: (Int, Int) -> Unit = { _, _ -> }
+) {
+    val colors = LocalVexFinColors.current
+    MetallicSteelCard(
+        modifier = Modifier.testTag("annual_consolidated_card"),
+        accent = SteelAccent.CYAN,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionPlateHeader(
+                title = "Relatório Anual Consolidado (${annual.year})",
+                subtitle = "Grade fixa Jan–Dez • Regime ${regime.labelPt}",
+                icon = Icons.Default.Assessment,
+                modifier = Modifier.weight(1f)
+            )
+            if (annual.isPartialCurrentYear) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.warningAmberDim)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("annual_ongoing_badge")
+                ) {
+                    EngravedLabel(
+                        text = "ANO EM ANDAMENTO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.warningAmber
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Annual Totals (Effective & Planned)
+        val displayInc = if (regime == ReportRegime.EFFECTIVE) annual.totalEffectiveIncomeCents else annual.totalPlannedIncomeCents
+        val displayExp = if (regime == ReportRegime.EFFECTIVE) annual.totalEffectiveExpenseCents else annual.totalPlannedExpenseCents
+        val displayNet = if (regime == ReportRegime.EFFECTIVE) annual.totalEffectiveNetCents else annual.totalPlannedNetCents
+
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 13.dp,
+            accent = if (displayNet >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "CONSOLIDADO DO ANO (${regime.labelPt.uppercase()})",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            JustifiedKeyValueRow(
+                label = "Total Receitas (${annual.year})",
+                value = CurrencyFormatter.formatCents(displayInc),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Total Despesas (${annual.year})",
+                value = CurrencyFormatter.formatCents(displayExp),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "Resultado Líquido Anual",
+                value = CurrencyFormatter.formatCents(displayNet, showPositiveSign = true),
+                valueStyle = NumericCompactStyle,
+                valueTone = if (displayNet >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                glowValue = true
+            )
+            JustifiedKeyValueRow(
+                label = if (regime == ReportRegime.EFFECTIVE) "Projetado Anual (Previsto)" else "Efetivado Anual",
+                value = CurrencyFormatter.formatCents(
+                    if (regime == ReportRegime.EFFECTIVE) annual.totalPlannedNetCents else annual.totalEffectiveNetCents,
+                    showPositiveSign = true
+                ),
+                labelStyle = MaterialTheme.typography.labelSmall,
+                valueStyle = MaterialTheme.typography.labelSmall,
+                valueTone = FinancialTone.NEUTRAL
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Best / Worst Month & Average (DIV-02: aligned with active regime, keeping effective/planned separated)
+        val bestMonth = annual.bestMonthFor(regime)
+        val worstMonth = annual.worstMonthFor(regime)
+        val avgInc = annual.averageMonthlyIncomeFor(regime)
+        val avgExp = annual.averageMonthlyExpenseFor(regime)
+        val avgNet = annual.averageMonthlyNetFor(regime)
+        val avgCriterion = annual.averageCriterionLabelFor(regime)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompactMetricWell(
+                label = "MELHOR MÊS (${regime.labelPt.uppercase()})",
+                value = bestMonth?.let { CurrencyFormatter.formatCents(it.netFor(regime), showPositiveSign = true) } ?: "—",
+                sub = bestMonth?.monthLabel ?: "Sem movimentos",
+                tone = FinancialTone.POSITIVE,
+                modifier = Modifier.weight(1f)
+            )
+            CompactMetricWell(
+                label = "PIOR MÊS (${regime.labelPt.uppercase()})",
+                value = worstMonth?.let { CurrencyFormatter.formatCents(it.netFor(regime), showPositiveSign = true) } ?: "—",
+                sub = worstMonth?.monthLabel ?: "Sem movimentos",
+                tone = FinancialTone.NEGATIVE,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 12.dp,
+            contentPadding = PaddingValues(11.dp)
+        ) {
+            EngravedLabel(
+                text = if (regime == ReportRegime.EFFECTIVE) "MÉDIA MENSAL EFETIVA REAL" else "MÉDIA MENSAL PREVISTA",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            JustifiedKeyValueRow(
+                label = "Média Receita / Despesa / Líquido",
+                value = "${CurrencyFormatter.formatCents(avgInc)} / ${CurrencyFormatter.formatCents(avgExp)} / ${CurrencyFormatter.formatCents(avgNet, showPositiveSign = true)}",
+                labelStyle = MaterialTheme.typography.labelSmall,
+                valueStyle = MaterialTheme.typography.labelSmall,
+                valueTone = if (avgNet >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            EngravedLabel(
+                text = avgCriterion,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 2
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        EngravedLabel(
+            text = "DETALHAMENTO MENSAL FIXO (JAN–DEZ) • TOQUE PARA SELECIONAR",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.telemetryCyan
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            annual.months.forEach { row ->
+                val rowInc = row.incomeFor(regime)
+                val rowExp = row.expenseFor(regime)
+                val rowNet = row.netFor(regime)
+                val rowHasActivity = row.hasActivityFor(regime)
+                val statusShort = when (row.periodStatus) {
+                    PeriodStatus.OPEN -> "ABERTO"
+                    PeriodStatus.RECONCILED -> "CONC"
+                    PeriodStatus.CLOSED -> "FECH"
+                }
+                DebossedWellBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable { onSelectMonth(row.year, row.monthOneBased) }
+                        .testTag("annual_month_row_${row.monthKey}"),
+                    cornerRadius = 11.dp,
+                    accent = when {
+                        row.periodStatus == PeriodStatus.CLOSED -> SteelAccent.AMBER
+                        !rowHasActivity -> SteelAccent.NONE
+                        rowNet >= 0L -> SteelAccent.EMERALD
+                        else -> SteelAccent.CRIMSON
+                    },
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EngravedText(
+                            text = "${row.monthLabel} • $statusShort",
+                            style = MaterialTheme.typography.labelMedium,
+                            tone = if (rowHasActivity) FinancialTone.TELEMETRY else FinancialTone.NEUTRAL
+                        )
+                        EngravedText(
+                            text = CurrencyFormatter.formatCents(rowNet, showPositiveSign = true),
+                            style = NumericCompactStyle,
+                            tone = when {
+                                !rowHasActivity -> FinancialTone.NEUTRAL
+                                rowNet >= 0L -> FinancialTone.POSITIVE
+                                else -> FinancialTone.NEGATIVE
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    JustifiedKeyValueRow(
+                        label = "Rec. / Desp.",
+                        value = "${CurrencyFormatter.formatCents(rowInc)} / ${CurrencyFormatter.formatCents(rowExp)}",
+                        labelStyle = MaterialTheme.typography.labelSmall,
+                        valueStyle = MaterialTheme.typography.labelSmall,
+                        valueTone = FinancialTone.NEUTRAL
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun YearComparisonSection(
+    comparison: YearComparisonReport,
+    onSelectYearA: (Int) -> Unit,
+    onSelectYearB: (Int) -> Unit,
+    onSelectSameMonth: (Int) -> Unit,
+    onToggleYtd: (Boolean) -> Unit
+) {
+    val colors = LocalVexFinColors.current
+    val shortMonths = listOf("", "Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez")
+    var sameYearWarning by remember { mutableStateOf<String?>(null) }
+
+    val regime = comparison.regime
+    val regimeUpper = regime.labelPt.uppercase()
+    val regimeAdjFemPlural = if (regime == ReportRegime.EFFECTIVE) "Efetivas" else "Previstas"
+    val regimeAdjMasc = if (regime == ReportRegime.EFFECTIVE) "Efetivo" else "Previsto"
+    val ytdEndShort = comparison.ytdCutoffMonth?.let { shortMonths.getOrElse(it) { "Dez" } }
+    val headerSubtitle = if (comparison.isYtdMode && ytdEndShort != null) {
+        "${comparison.yearA} × ${comparison.yearB} • YTD Jan–$ytdEndShort • ${regime.labelPt}"
+    } else {
+        "${comparison.yearA} × ${comparison.yearB} • ${regime.labelPt}"
+    }
+
+    MetallicSteelCard(
+        modifier = Modifier.testTag("year_comparison_card"),
+        accent = SteelAccent.CYAN,
+        contentPadding = PaddingValues(18.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionPlateHeader(
+                title = "Comparativo Entre Anos",
+                subtitle = headerSubtitle,
+                icon = Icons.Default.EventRepeat,
+                modifier = Modifier.weight(1f)
+            )
+            if (comparison.isPartialComparison) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.warningAmberDim)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("year_comparison_partial_badge")
+                ) {
+                    EngravedLabel(
+                        text = if (comparison.hasFutureYear) "ANO FUTURO / PARCIAL" else "ANO EM ANDAMENTO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.warningAmber
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Ano A Selector (DIV-07: block silent selection of yearA == yearB)
+        EngravedLabel(text = "ANO A (BASE)", style = MaterialTheme.typography.labelSmall, color = colors.telemetryCyan)
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            comparison.availableYears.forEach { y ->
+                MetallicFilterChip(
+                    label = y.toString(),
+                    selected = comparison.yearA == y,
+                    accentColor = colors.telemetryCyan,
+                    onClick = {
+                        if (y == comparison.yearB) {
+                            sameYearWarning = "Selecione dois anos distintos: Ano A e Ano B não podem ser iguais ($y)."
+                        } else {
+                            sameYearWarning = null
+                            onSelectYearA(y)
+                        }
+                    },
+                    modifier = Modifier.testTag("compare_year_a_$y")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Ano B Selector (DIV-07: block silent selection of yearA == yearB)
+        EngravedLabel(text = "ANO B (COMPARADO)", style = MaterialTheme.typography.labelSmall, color = colors.incomeGreen)
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            comparison.availableYears.forEach { y ->
+                MetallicFilterChip(
+                    label = y.toString(),
+                    selected = comparison.yearB == y,
+                    accentColor = colors.incomeGreen,
+                    onClick = {
+                        if (y == comparison.yearA) {
+                            sameYearWarning = "Selecione dois anos distintos: Ano A e Ano B não podem ser iguais ($y)."
+                        } else {
+                            sameYearWarning = null
+                            onSelectYearB(y)
+                        }
+                    },
+                    modifier = Modifier.testTag("compare_year_b_$y")
+                )
+            }
+        }
+
+        val activeValidationError = sameYearWarning ?: if (comparison.isSameYearInvalid) comparison.criterionLabel else null
+        if (activeValidationError != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            DebossedWellBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("year_comparison_same_year_error"),
+                cornerRadius = 11.dp,
+                accent = SteelAccent.AMBER,
+                contentPadding = PaddingValues(10.dp)
+            ) {
+                EngravedLabel(
+                    text = activeValidationError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.warningAmber,
+                    maxLines = 3
+                )
+            }
+        }
+
+        if (comparison.isSameYearInvalid) {
+            return@MetallicSteelCard
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // YTD vs Full Year mode toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MetallicFilterChip(
+                label = "Mesmo Período (YTD)",
+                selected = comparison.isYtdMode,
+                accentColor = colors.warningAmber,
+                onClick = { onToggleYtd(true) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("compare_ytd_on")
+            )
+            MetallicFilterChip(
+                label = "Ano Completo",
+                selected = !comparison.isYtdMode,
+                accentColor = colors.telemetryCyan,
+                onClick = { onToggleYtd(false) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("compare_ytd_off")
+            )
+        }
+
+        if (comparison.criterionLabel.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            EngravedLabel(
+                text = comparison.criterionLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (comparison.isPartialComparison) colors.warningAmber else colors.textMuted,
+                maxLines = 3
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Side-by-side Annual Totals Comparison (DIV-03: respects active regime)
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 13.dp,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "RESULTADOS $regimeUpper (${comparison.yearA} VS ${comparison.yearB})",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            YearCompareMetricRow(
+                label = "Receitas $regimeAdjFemPlural",
+                valA = comparison.activeYearAIncomeCents,
+                valB = comparison.activeYearBIncomeCents,
+                diffCents = comparison.activeIncomeDiffCents,
+                diffPercent = comparison.activeIncomeDiffPercent,
+                positiveIsGood = true
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            YearCompareMetricRow(
+                label = "Despesas $regimeAdjFemPlural",
+                valA = comparison.activeYearAExpenseCents,
+                valB = comparison.activeYearBExpenseCents,
+                diffCents = comparison.activeExpenseDiffCents,
+                diffPercent = comparison.activeExpenseDiffPercent,
+                positiveIsGood = false
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            YearCompareMetricRow(
+                label = "Resultado Líquido $regimeAdjMasc",
+                valA = comparison.activeYearANetCents,
+                valB = comparison.activeYearBNetCents,
+                diffCents = comparison.activeNetDiffCents,
+                diffPercent = comparison.activeNetDiffPercent,
+                positiveIsGood = true
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            JustifiedKeyValueRow(
+                label = if (regime == ReportRegime.EFFECTIVE) {
+                    "Previsto (${comparison.yearA} vs ${comparison.yearB})"
+                } else {
+                    "Efetivado (${comparison.yearA} vs ${comparison.yearB})"
+                },
+                value = if (regime == ReportRegime.EFFECTIVE) {
+                    "${CurrencyFormatter.formatCents(comparison.yearAPlannedNetCents, showPositiveSign = true)} vs ${CurrencyFormatter.formatCents(comparison.yearBPlannedNetCents, showPositiveSign = true)}"
+                } else {
+                    "${CurrencyFormatter.formatCents(comparison.yearAEffectiveNetCents, showPositiveSign = true)} vs ${CurrencyFormatter.formatCents(comparison.yearBEffectiveNetCents, showPositiveSign = true)}"
+                },
+                labelStyle = MaterialTheme.typography.labelSmall,
+                valueStyle = MaterialTheme.typography.labelSmall
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Same Month Across Years (DIV-03: respects active regime)
+        DebossedWellBox(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("same_month_yoy_well"),
+            cornerRadius = 13.dp,
+            accent = SteelAccent.CYAN,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            EngravedLabel(
+                text = "MESMO MÊS ENTRE ANOS (${comparison.sameMonthShortName}/${comparison.yearA} VS ${comparison.sameMonthShortName}/${comparison.yearB} • $regimeUpper)",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.telemetryCyan
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                for (m in 1..12) {
+                    MetallicFilterChip(
+                        label = shortMonths[m],
+                        selected = comparison.sameMonthNumber == m,
+                        accentColor = colors.telemetryCyan,
+                        onClick = { onSelectSameMonth(m) },
+                        modifier = Modifier.testTag("same_month_chip_$m")
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            YearCompareMetricRow(
+                label = "Receitas $regimeAdjFemPlural (${comparison.sameMonthShortName})",
+                valA = comparison.activeSameMonthYearAIncomeCents,
+                valB = comparison.activeSameMonthYearBIncomeCents,
+                diffCents = comparison.activeSameMonthIncomeDiffCents,
+                diffPercent = comparison.activeSameMonthIncomeDiffPercent,
+                positiveIsGood = true
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            YearCompareMetricRow(
+                label = "Despesas $regimeAdjFemPlural (${comparison.sameMonthShortName})",
+                valA = comparison.activeSameMonthYearAExpenseCents,
+                valB = comparison.activeSameMonthYearBExpenseCents,
+                diffCents = comparison.activeSameMonthExpenseDiffCents,
+                diffPercent = comparison.activeSameMonthExpenseDiffPercent,
+                positiveIsGood = false
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            YearCompareMetricRow(
+                label = "Líquido $regimeAdjMasc (${comparison.sameMonthShortName})",
+                valA = comparison.activeSameMonthYearANetCents,
+                valB = comparison.activeSameMonthYearBNetCents,
+                diffCents = comparison.activeSameMonthNetDiffCents,
+                diffPercent = comparison.activeSameMonthNetDiffPercent,
+                positiveIsGood = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun YearCompareMetricRow(
+    label: String,
+    valA: Long,
+    valB: Long,
+    diffCents: Long,
+    diffPercent: Float?,
+    positiveIsGood: Boolean
+) {
+    val pctLabel = diffPercent?.let { String.format("%+.1f%%", it) } ?: "Sem base anterior"
+    val tone = when {
+        diffCents == 0L -> FinancialTone.NEUTRAL
+        diffCents > 0L -> if (positiveIsGood) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+        else -> if (positiveIsGood) FinancialTone.NEGATIVE else FinancialTone.POSITIVE
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        JustifiedKeyValueRow(
+            label = label,
+            value = "${CurrencyFormatter.formatCents(valA)} vs ${CurrencyFormatter.formatCents(valB)}",
+            valueStyle = NumericCompactStyle,
+            valueTone = FinancialTone.NEUTRAL
+        )
+        JustifiedKeyValueRow(
+            label = "Diferença",
+            value = "${CurrencyFormatter.formatCents(diffCents, showPositiveSign = true)} • $pctLabel",
+            labelStyle = MaterialTheme.typography.labelSmall,
+            valueStyle = MaterialTheme.typography.labelSmall,
+            valueTone = tone
+        )
+    }
+}
+

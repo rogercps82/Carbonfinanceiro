@@ -1,7 +1,9 @@
 package com.example.domain.export
 
 import com.example.domain.model.CurrencyFormatter
+import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.ReportRegime
+import com.example.domain.rules.FinancialRulesEngine
 
 /**
  * Pure-Kotlin A4 PDF pagination and visual block layout engine.
@@ -156,49 +158,60 @@ object ReportPdfLayoutEngine {
 
         val paginator = Paginator()
 
-        // High-level executive KPIs at top of page 1
-        paginator.addBlock(
-            PdfBlock.KpiRow(
-                listOf(
-                    KpiMetric(
-                        label = "RECEITAS (${filter.regime.labelPt.uppercase()})",
-                        value = CurrencyFormatter.formatCents(
-                            if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveIncomeCents else report.dre.plannedIncomeCents
+        // DIV-08: omit period-DRE executive KPIs when exporting exclusively Annual Consolidated and/or Year Comparison
+        val annualOrComparisonSections = setOf(
+            PdfReportSection.ANNUAL_CONSOLIDATED,
+            PdfReportSection.YEAR_COMPARISON
+        )
+        val isAnnualOrComparisonOnly = normalizedSections.all { it in annualOrComparisonSections }
+        val isVehicleReimbOnly = normalizedSections == listOf(PdfReportSection.REIMBURSEMENTS_VEHICLES)
+        val periodScopeShort = context.formattedPeriodLabel().substringBefore(" (")
+
+        if (!isAnnualOrComparisonOnly && !isVehicleReimbOnly) {
+            // High-level executive KPIs at top of page 1 with explicit temporal scope
+            paginator.addBlock(
+                PdfBlock.KpiRow(
+                    listOf(
+                        KpiMetric(
+                            label = "RECEITAS (${filter.regime.labelPt.uppercase()})",
+                            value = CurrencyFormatter.formatCents(
+                                if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveIncomeCents else report.dre.plannedIncomeCents
+                            ),
+                            detail = "Período: $periodScopeShort",
+                            tone = AccentTone.POSITIVE
                         ),
-                        detail = "Regime ativo",
-                        tone = AccentTone.POSITIVE
-                    ),
-                    KpiMetric(
-                        label = "DESPESAS (${filter.regime.labelPt.uppercase()})",
-                        value = CurrencyFormatter.formatCents(
-                            if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveExpenseCents else report.dre.plannedExpenseCents
+                        KpiMetric(
+                            label = "DESPESAS (${filter.regime.labelPt.uppercase()})",
+                            value = CurrencyFormatter.formatCents(
+                                if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveExpenseCents else report.dre.plannedExpenseCents
+                            ),
+                            detail = "Período: $periodScopeShort",
+                            tone = AccentTone.NEGATIVE
                         ),
-                        detail = "Sem transferências",
-                        tone = AccentTone.NEGATIVE
-                    ),
-                    KpiMetric(
-                        label = "RESULTADO LÍQUIDO",
-                        value = CurrencyFormatter.formatCents(
-                            if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveNetCents else report.dre.plannedNetCents,
-                            showPositiveSign = true
+                        KpiMetric(
+                            label = "RESULTADO LÍQUIDO",
+                            value = CurrencyFormatter.formatCents(
+                                if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveNetCents else report.dre.plannedNetCents,
+                                showPositiveSign = true
+                            ),
+                            detail = "${filter.regime.labelPt} • $periodScopeShort",
+                            tone = if ((if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveNetCents else report.dre.plannedNetCents) >= 0L) {
+                                AccentTone.POSITIVE
+                            } else {
+                                AccentTone.NEGATIVE
+                            }
                         ),
-                        detail = "Efetivo vs Previsto",
-                        tone = if ((if (filter.regime == ReportRegime.EFFECTIVE) report.dre.effectiveNetCents else report.dre.plannedNetCents) >= 0L) {
-                            AccentTone.POSITIVE
-                        } else {
-                            AccentTone.NEGATIVE
-                        }
-                    ),
-                    KpiMetric(
-                        label = "SALDO FINAL DO PERÍODO",
-                        value = CurrencyFormatter.formatCents(report.balanceEvolution.closingBalanceCents),
-                        detail = report.balanceEvolution.scopeLabel.take(22),
-                        tone = AccentTone.CYAN
+                        KpiMetric(
+                            label = "SALDO FINAL DO PERÍODO",
+                            value = CurrencyFormatter.formatCents(report.balanceEvolution.closingBalanceCents),
+                            detail = "$periodScopeShort • ${report.balanceEvolution.scopeLabel.take(14)}",
+                            tone = AccentTone.CYAN
+                        )
                     )
                 )
             )
-        )
-        paginator.addBlock(PdfBlock.SpacerBlock(10f))
+            paginator.addBlock(PdfBlock.SpacerBlock(10f))
+        }
 
         normalizedSections.forEach { section ->
             when (section) {
@@ -210,6 +223,9 @@ object ReportPdfLayoutEngine {
                 PdfReportSection.RECURRING -> appendRecurringSection(paginator, context)
                 PdfReportSection.TOP_EXPENSES -> appendTopExpensesSection(paginator, context)
                 PdfReportSection.HISTORICAL_INDICATORS -> appendIndicatorsSection(paginator, context)
+                PdfReportSection.ANNUAL_CONSOLIDATED -> appendAnnualConsolidatedSection(paginator, context)
+                PdfReportSection.YEAR_COMPARISON -> appendYearComparisonSection(paginator, context)
+                PdfReportSection.REIMBURSEMENTS_VEHICLES -> appendVehicleReconciliationSection(paginator, context)
             }
             paginator.addBlock(PdfBlock.SpacerBlock(12f))
         }
@@ -223,9 +239,29 @@ object ReportPdfLayoutEngine {
             timestampMillis = context.generatedAtMillis
         )
 
+        val resolvedPeriodLabel = if (isAnnualOrComparisonOnly) {
+            val annual = report.annualConsolidated
+            val cmp = report.yearComparison
+            val cmpScope = if (cmp.isYtdMode && cmp.ytdCutoffMonth != null) {
+                "YTD Jan–${FinancialRulesEngine.monthShortNamePt(cmp.ytdCutoffMonth)}"
+            } else {
+                "Jan–Dez"
+            }
+            when {
+                normalizedSections == listOf(PdfReportSection.ANNUAL_CONSOLIDATED) ->
+                    "Ano ${annual.year} (Jan–Dez)"
+                normalizedSections == listOf(PdfReportSection.YEAR_COMPARISON) ->
+                    "Comparativo ${cmp.yearA} × ${cmp.yearB} ($cmpScope)"
+                else ->
+                    "Ano ${annual.year} (Jan–Dez) • Comparativo ${cmp.yearA} × ${cmp.yearB} ($cmpScope)"
+            }
+        } else {
+            context.formattedPeriodLabel()
+        }
+
         return PdfDocumentPlan(
             reportTitle = reportTitle,
-            periodLabel = context.formattedPeriodLabel(),
+            periodLabel = resolvedPeriodLabel,
             generatedAtLabel = ExportFormatting.formatDateTimePtBr(context.generatedAtMillis),
             regimeLabel = filter.regime.labelPt,
             filtersSummary = context.formattedFiltersSummary(),
@@ -484,13 +520,17 @@ object ReportPdfLayoutEngine {
         )
 
         if (evo.hasYoYData) {
+            val yoyLines = buildList {
+                add("Receitas: ${CurrencyFormatter.formatCents(evo.yoyCurrentIncomeCents)} vs ${CurrencyFormatter.formatCents(evo.yoyPreviousIncomeCents)} (${ExportFormatting.formatSignedPercentDisplay(evo.yoyIncomeDeltaPercent)}).")
+                add("Despesas: ${CurrencyFormatter.formatCents(evo.yoyCurrentExpenseCents)} vs ${CurrencyFormatter.formatCents(evo.yoyPreviousExpenseCents)} (${ExportFormatting.formatSignedPercentDisplay(evo.yoyExpenseDeltaPercent)}).")
+                if (evo.yoyIsYtd) {
+                    add("Critério equivalente ${evo.yoyPeriodScopeLabel} (mesmo intervalo nos dois anos) • Regime ${regime.labelPt}.")
+                }
+            }
             p.addBlock(
                 PdfBlock.CalloutBox(
                     title = "Comparação Anual (YoY: ${evo.yoyCurrentYearLabel} vs ${evo.yoyPreviousYearLabel})",
-                    bodyLines = listOf(
-                        "Receitas: ${CurrencyFormatter.formatCents(evo.yoyCurrentIncomeCents)} vs ${CurrencyFormatter.formatCents(evo.yoyPreviousIncomeCents)} (${ExportFormatting.formatSignedPercentDisplay(evo.yoyIncomeDeltaPercent)}).",
-                        "Despesas: ${CurrencyFormatter.formatCents(evo.yoyCurrentExpenseCents)} vs ${CurrencyFormatter.formatCents(evo.yoyPreviousExpenseCents)} (${ExportFormatting.formatSignedPercentDisplay(evo.yoyExpenseDeltaPercent)})."
-                    ),
+                    bodyLines = yoyLines,
                     tone = AccentTone.CYAN
                 )
             )
@@ -650,13 +690,15 @@ object ReportPdfLayoutEngine {
                 tone = AccentTone.AMBER
             )
         )
+        val fixedPctLabel = if (rec.hasExpenseBase) ExportFormatting.formatPercentDisplay(rec.fixedShareOfExpensesPercent) else "Sem base"
+        val variablePctLabel = if (rec.hasExpenseBase) ExportFormatting.formatPercentDisplay(rec.variableShareOfExpensesPercent) else "Sem base"
         p.addBlock(
             PdfBlock.KpiRow(
                 listOf(
-                    KpiMetric("RECORRENTES", CurrencyFormatter.formatCents(rec.recurringTotalCents), "${rec.recurringCount} lançamento(s)", AccentTone.AMBER),
-                    KpiMetric("VARIÁVEIS", CurrencyFormatter.formatCents(rec.variableTotalCents), "${rec.variableCount} lançamento(s)", AccentTone.NEUTRAL),
+                    KpiMetric("RECORRENTES", CurrencyFormatter.formatCents(rec.recurringTotalCents), "${rec.recurringCount} lanç. ($fixedPctLabel)", AccentTone.AMBER),
+                    KpiMetric("VARIÁVEIS", CurrencyFormatter.formatCents(rec.variableTotalCents), "${rec.variableCount} lanç. ($variablePctLabel)", AccentTone.NEUTRAL),
                     KpiMetric("MENSAL COMPROM.", CurrencyFormatter.formatCents(rec.monthlyCommittedEstimateCents), "Estimativa mensal", AccentTone.NEGATIVE),
-                    KpiMetric("PESO NA RENDA", ExportFormatting.formatPercentDisplay(rec.fixedShareOfIncomePercent), "Sobre despesas: ${ExportFormatting.formatPercentDisplay(rec.fixedShareOfExpensesPercent)}", AccentTone.CYAN)
+                    KpiMetric("PESO NA RENDA", ExportFormatting.formatPercentDisplay(rec.fixedShareOfIncomePercent), "Sobre despesas: $fixedPctLabel", AccentTone.CYAN)
                 )
             )
         )
@@ -787,6 +829,489 @@ object ReportPdfLayoutEngine {
                     )
                 )
             }
+        )
+    }
+
+    private fun appendAnnualConsolidatedSection(p: Paginator, ctx: ReportExportContext) {
+        val annual = ctx.report.annualConsolidated
+        val regime = ctx.report.filter.regime
+        val activeTotalNet = annual.totalNetFor(regime)
+        val activeAvgNet = annual.averageMonthlyNetFor(regime)
+        val activeBest = annual.bestMonthFor(regime)
+        val activeWorst = annual.worstMonthFor(regime)
+        val activeMonthsCount = annual.activeMonthsCountFor(regime)
+        val activeCriterion = annual.averageCriterionLabelFor(regime)
+
+        p.addSectionHeader(
+            PdfBlock.SectionTitle(
+                title = "9. Relatório Anual Consolidado (${annual.year} • Jan–Dez • ${regime.labelPt})",
+                subtitle = if (annual.isPartialCurrentYear) {
+                    "ANO EM ANDAMENTO • Regime ${regime.labelPt} • Todos os 12 meses de janeiro a dezembro"
+                } else {
+                    "Grade anual completa de janeiro a dezembro • Regime ${regime.labelPt}"
+                },
+                tone = AccentTone.CYAN
+            )
+        )
+        p.addBlock(
+            PdfBlock.KpiRow(
+                listOf(
+                    KpiMetric(
+                        "RESULTADO ANUAL",
+                        CurrencyFormatter.formatCents(activeTotalNet, true),
+                        "${regime.labelPt} ${annual.year}",
+                        if (activeTotalNet >= 0L) AccentTone.POSITIVE else AccentTone.NEGATIVE
+                    ),
+                    KpiMetric(
+                        if (regime == ReportRegime.EFFECTIVE) "MÉDIA MENSAL REAL" else "MÉDIA MENSAL PREVISTA",
+                        CurrencyFormatter.formatCents(activeAvgNet, true),
+                        "$activeMonthsCount mês(es) ativo(s)",
+                        AccentTone.CYAN
+                    ),
+                    KpiMetric(
+                        "MELHOR MÊS",
+                        activeBest?.monthLabel ?: "—",
+                        activeBest?.let { CurrencyFormatter.formatCents(it.netFor(regime), true) } ?: "Sem dados",
+                        AccentTone.POSITIVE
+                    ),
+                    KpiMetric(
+                        "PIOR MÊS",
+                        activeWorst?.monthLabel ?: "—",
+                        activeWorst?.let { CurrencyFormatter.formatCents(it.netFor(regime), true) } ?: "Sem dados",
+                        AccentTone.AMBER
+                    )
+                )
+            )
+        )
+        val cols = if (regime == ReportRegime.EFFECTIVE) {
+            listOf(
+                TableColumn("Mês", 0.14f),
+                TableColumn("Rec. Efet.", 0.19f, alignRight = true),
+                TableColumn("Desp. Efet.", 0.19f, alignRight = true),
+                TableColumn("Res. Efet.", 0.19f, alignRight = true),
+                TableColumn("Res. Prev.", 0.17f, alignRight = true),
+                TableColumn("Status", 0.12f, alignRight = true)
+            )
+        } else {
+            listOf(
+                TableColumn("Mês", 0.14f),
+                TableColumn("Rec. Prev.", 0.19f, alignRight = true),
+                TableColumn("Desp. Prev.", 0.19f, alignRight = true),
+                TableColumn("Res. Prev.", 0.19f, alignRight = true),
+                TableColumn("Res. Efet.", 0.17f, alignRight = true),
+                TableColumn("Status", 0.12f, alignRight = true)
+            )
+        }
+        val rows = annual.months.map { m ->
+            val primaryInc = m.incomeFor(regime)
+            val primaryExp = m.expenseFor(regime)
+            val primaryNet = m.netFor(regime)
+            val secondaryNet = if (regime == ReportRegime.EFFECTIVE) m.plannedNetCents else m.effectiveNetCents
+            val rowActive = m.hasActivityFor(regime)
+            TableRowSpec(
+                cells = listOf(
+                    m.monthLabel,
+                    CurrencyFormatter.formatCents(primaryInc),
+                    CurrencyFormatter.formatCents(primaryExp),
+                    CurrencyFormatter.formatCents(primaryNet, true),
+                    CurrencyFormatter.formatCents(secondaryNet, true),
+                    ExportFormatting.periodStatusLabelPt(m.periodStatus)
+                ),
+                tone = if (rowActive) {
+                    if (primaryNet >= 0L) AccentTone.POSITIVE else AccentTone.NEGATIVE
+                } else null
+            )
+        } + TableRowSpec(
+            cells = listOf(
+                "TOTAL",
+                CurrencyFormatter.formatCents(annual.totalIncomeFor(regime)),
+                CurrencyFormatter.formatCents(annual.totalExpenseFor(regime)),
+                CurrencyFormatter.formatCents(activeTotalNet, true),
+                CurrencyFormatter.formatCents(
+                    if (regime == ReportRegime.EFFECTIVE) annual.totalPlannedNetCents else annual.totalEffectiveNetCents,
+                    true
+                ),
+                "$activeMonthsCount/12"
+            ),
+            tone = AccentTone.CYAN,
+            bold = true
+        )
+        p.addTable(cols, rows)
+        p.addBlock(
+            PdfBlock.CalloutBox(
+                title = "Critério da Média Anual (${regime.labelPt})",
+                bodyLines = wrapText(activeCriterion, 92),
+                tone = AccentTone.CYAN
+            )
+        )
+    }
+
+    private fun appendYearComparisonSection(p: Paginator, ctx: ReportExportContext) {
+        val cmp = ctx.report.yearComparison
+        val regime = cmp.regime
+        val regimeAdjFem = if (regime == ReportRegime.EFFECTIVE) "Efetiva" else "Prevista"
+        val regimeAdjMasc = if (regime == ReportRegime.EFFECTIVE) "Efetivo" else "Previsto"
+        val ytdEndShort = cmp.ytdCutoffMonth?.let { FinancialRulesEngine.monthShortNamePt(it) }
+        val periodScopeTag = if (cmp.isYtdMode && ytdEndShort != null) "(YTD Jan–$ytdEndShort)" else "(Anual)"
+
+        val sectionTitle = if (cmp.isYtdMode && ytdEndShort != null) {
+            "10. Comparativo ${cmp.yearA} × ${cmp.yearB} (YTD Jan–$ytdEndShort) • ${regime.labelPt}"
+        } else {
+            "10. Comparativo ${cmp.yearA} × ${cmp.yearB} (Anual) • ${regime.labelPt}"
+        }
+        val sectionSubtitle = if (cmp.isYtdMode && ytdEndShort != null) {
+            "Modo YTD equivalente (Jan–$ytdEndShort) • Regime ${regime.labelPt} • Inclui mesmo mês (${cmp.sameMonthShortName})"
+        } else {
+            "Comparativo anual (${regime.labelPt}) e mesmo mês (${cmp.sameMonthShortName}/${cmp.yearA} vs ${cmp.sameMonthShortName}/${cmp.yearB})"
+        }
+
+        p.addSectionHeader(
+            PdfBlock.SectionTitle(
+                title = sectionTitle,
+                subtitle = sectionSubtitle,
+                tone = AccentTone.CYAN
+            )
+        )
+        if (cmp.isSameYearInvalid) {
+            p.addBlock(
+                PdfBlock.CalloutBox(
+                    title = "Seleção de Anos Inválida",
+                    bodyLines = wrapText(cmp.criterionLabel, 92),
+                    tone = AccentTone.AMBER
+                )
+            )
+            return
+        }
+        val cols = listOf(
+            TableColumn("Indicador", 0.34f),
+            TableColumn("${cmp.yearA}", 0.18f, alignRight = true),
+            TableColumn("${cmp.yearB}", 0.18f, alignRight = true),
+            TableColumn("Dif. (R$)", 0.16f, alignRight = true),
+            TableColumn("Var. (%)", 0.14f, alignRight = true)
+        )
+        val rows = listOf(
+            TableRowSpec(
+                cells = listOf(
+                    "Receita $regimeAdjFem $periodScopeTag",
+                    CurrencyFormatter.formatCents(cmp.activeYearAIncomeCents),
+                    CurrencyFormatter.formatCents(cmp.activeYearBIncomeCents),
+                    CurrencyFormatter.formatCents(cmp.activeIncomeDiffCents, true),
+                    cmp.activeIncomeDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                ),
+                tone = AccentTone.POSITIVE
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Despesa $regimeAdjFem $periodScopeTag",
+                    CurrencyFormatter.formatCents(cmp.activeYearAExpenseCents),
+                    CurrencyFormatter.formatCents(cmp.activeYearBExpenseCents),
+                    CurrencyFormatter.formatCents(cmp.activeExpenseDiffCents, true),
+                    cmp.activeExpenseDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                ),
+                tone = AccentTone.NEGATIVE
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Resultado $regimeAdjMasc $periodScopeTag",
+                    CurrencyFormatter.formatCents(cmp.activeYearANetCents, true),
+                    CurrencyFormatter.formatCents(cmp.activeYearBNetCents, true),
+                    CurrencyFormatter.formatCents(cmp.activeNetDiffCents, true),
+                    cmp.activeNetDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                ),
+                tone = AccentTone.CYAN,
+                bold = true
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Mesmo Mês (${cmp.sameMonthShortName}) — Rec. $regimeAdjFem",
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearAIncomeCents),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearBIncomeCents),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthIncomeDiffCents, true),
+                    cmp.activeSameMonthIncomeDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                )
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Mesmo Mês (${cmp.sameMonthShortName}) — Desp. $regimeAdjFem",
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearAExpenseCents),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearBExpenseCents),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthExpenseDiffCents, true),
+                    cmp.activeSameMonthExpenseDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                )
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Mesmo Mês (${cmp.sameMonthShortName}) — Líq. $regimeAdjMasc",
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearANetCents, true),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthYearBNetCents, true),
+                    CurrencyFormatter.formatCents(cmp.activeSameMonthNetDiffCents, true),
+                    cmp.activeSameMonthNetDiffPercent?.let { ExportFormatting.formatSignedPercentDisplay(it) } ?: "Sem base"
+                ),
+                bold = true
+            )
+        )
+        p.addTable(cols, rows)
+        p.addBlock(
+            PdfBlock.CalloutBox(
+                title = "Critério da Comparação Anual (${regime.labelPt})",
+                bodyLines = wrapText(cmp.criterionLabel, 92),
+                tone = if (cmp.isPartialComparison) AccentTone.AMBER else AccentTone.CYAN
+            )
+        )
+    }
+
+    private fun appendVehicleReconciliationSection(p: Paginator, ctx: ReportExportContext) {
+        val rec = ctx.report.vehicleReconciliation
+        val vb = rec.vehicleBreakdown
+        val periodLabel = ctx.formattedPeriodLabel()
+        val totalDueCents = rec.items.sumOf { it.amountDueCents }
+
+        p.addSectionHeader(
+            PdfBlock.SectionTitle(
+                title = "11. Veículos (WORK/PERSONAL) & Reembolsos",
+                subtitle = "Período: $periodLabel • ${rec.groupingCriterionLabel}",
+                tone = AccentTone.AMBER
+            )
+        )
+
+        p.addBlock(
+            PdfBlock.KpiRow(
+                listOf(
+                    KpiMetric(
+                        label = "PENDENTE LÍQUIDO",
+                        value = CurrencyFormatter.formatCents(rec.netPendingCents),
+                        detail = "Não solic. + Solic. + Parcial",
+                        tone = if (rec.netPendingCents > 0L) AccentTone.AMBER else AccentTone.POSITIVE
+                    ),
+                    KpiMetric(
+                        label = "EFETIV. RECEBIDO",
+                        value = CurrencyFormatter.formatCents(rec.effectivelyReceivedCents),
+                        detail = "Separado do pendente",
+                        tone = AccentTone.POSITIVE
+                    ),
+                    KpiMetric(
+                        label = "CUSTOS WORK",
+                        value = CurrencyFormatter.formatCents(vb.workCents),
+                        detail = "${vb.workCount} evento(s) • Pessoal: ${CurrencyFormatter.formatCents(vb.personalCents)}",
+                        tone = AccentTone.CYAN
+                    ),
+                    KpiMetric(
+                        label = "CONTAS A RECEBER",
+                        value = CurrencyFormatter.formatCents(rec.totalAccountsReceivableCents),
+                        detail = "Em aberto (todos períodos)",
+                        tone = AccentTone.NEUTRAL
+                    )
+                )
+            )
+        )
+        p.addBlock(PdfBlock.SpacerBlock(6f))
+
+        // Table 1: Reconciled Reimbursement Summary (exact accounting closure)
+        val summaryCols = listOf(
+            TableColumn("Indicador de Reembolso & Veículos ($periodLabel)", 0.56f),
+            TableColumn("Valor", 0.20f, alignRight = true),
+            TableColumn("Observação", 0.24f)
+        )
+        val summaryRows = listOf(
+            TableRowSpec(
+                cells = listOf(
+                    "Pendente Não Solicitado (PENDING_DUE)",
+                    CurrencyFormatter.formatCents(rec.pendingUnrequestedCents),
+                    "Direito ainda não solicitado"
+                ),
+                tone = AccentTone.AMBER
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Solicitado (REQUESTED)",
+                    CurrencyFormatter.formatCents(rec.requestedCents),
+                    "Aguardando liquidação"
+                ),
+                tone = AccentTone.CYAN
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Parcial (PARTIALLY_RECEIVED) — Saldo Pendente",
+                    CurrencyFormatter.formatCents(rec.partiallyReceivedPendingCents),
+                    "Já pago: ${CurrencyFormatter.formatCents(rec.partiallyReceivedPaidCents)}"
+                ),
+                tone = AccentTone.AMBER
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Saldo Pendente Líquido Total (Fechamento)",
+                    CurrencyFormatter.formatCents(rec.netPendingCents),
+                    "Não Solic. + Solic. + Parcial"
+                ),
+                tone = AccentTone.AMBER,
+                bold = true
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "KM Pendente / Pedágio Pendente",
+                    CurrencyFormatter.formatCents(rec.kmPendingCents + rec.tollPendingCents),
+                    "KM ${CurrencyFormatter.formatCents(rec.kmPendingCents)} • Ped. ${CurrencyFormatter.formatCents(rec.tollPendingCents)}"
+                )
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Efetivamente Recebido no Período (Separado)",
+                    CurrencyFormatter.formatCents(rec.effectivelyReceivedCents),
+                    "Parcelas ativas 1:N (caixa)"
+                ),
+                tone = AccentTone.POSITIVE,
+                bold = true
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Total Devido de Reembolsos no Período",
+                    CurrencyFormatter.formatCents(totalDueCents),
+                    "${rec.items.size} registro(s)"
+                )
+            ),
+            TableRowSpec(
+                cells = listOf(
+                    "Custos Operacionais (WORK / PERSONAL / Manutenção)",
+                    CurrencyFormatter.formatCents(vb.workCents + vb.personalCents),
+                    "Manut.: ${CurrencyFormatter.formatCents(vb.maintenanceCents)}"
+                )
+            )
+        )
+        p.addTable(summaryCols, summaryRows)
+
+        // Table 2: Per-Vehicle Reconciliation
+        if (rec.byVehicle.isNotEmpty()) {
+            p.addBlock(PdfBlock.SpacerBlock(6f))
+            val vehicleCols = listOf(
+                TableColumn("Veículo", 0.28f),
+                TableColumn("WORK", 0.14f, alignRight = true),
+                TableColumn("Pessoal", 0.14f, alignRight = true),
+                TableColumn("Devido", 0.14f, alignRight = true),
+                TableColumn("Recebido", 0.15f, alignRight = true),
+                TableColumn("Pendente", 0.15f, alignRight = true)
+            )
+            val vehicleRows = rec.byVehicle.map { v ->
+                TableRowSpec(
+                    cells = listOf(
+                        v.vehicleLabel.take(26),
+                        CurrencyFormatter.formatCents(v.workCents),
+                        CurrencyFormatter.formatCents(v.personalCents),
+                        CurrencyFormatter.formatCents(v.reimbursementDueCents),
+                        CurrencyFormatter.formatCents(v.reimbursementReceivedCents),
+                        CurrencyFormatter.formatCents(v.reimbursementPendingCents)
+                    ),
+                    tone = if (v.reimbursementPendingCents > 0L) AccentTone.AMBER else AccentTone.POSITIVE
+                )
+            } + TableRowSpec(
+                cells = listOf(
+                    "TOTAL (${rec.byVehicle.size})",
+                    CurrencyFormatter.formatCents(rec.byVehicle.sumOf { it.workCents }),
+                    CurrencyFormatter.formatCents(rec.byVehicle.sumOf { it.personalCents }),
+                    CurrencyFormatter.formatCents(rec.byVehicle.sumOf { it.reimbursementDueCents }),
+                    CurrencyFormatter.formatCents(rec.byVehicle.sumOf { it.reimbursementReceivedCents }),
+                    CurrencyFormatter.formatCents(rec.byVehicle.sumOf { it.reimbursementPendingCents })
+                ),
+                tone = AccentTone.CYAN,
+                bold = true
+            )
+            p.addTable(vehicleCols, vehicleRows)
+        }
+
+        // Table 3: Individual Reimbursements Detail
+        if (rec.items.isNotEmpty()) {
+            p.addBlock(PdfBlock.SpacerBlock(6f))
+            val itemCols = listOf(
+                TableColumn("Reembolso / Tipo", 0.28f),
+                TableColumn("Comp.", 0.10f),
+                TableColumn("Solicit.", 0.12f),
+                TableColumn("Devido", 0.12f, alignRight = true),
+                TableColumn("Receb.", 0.12f, alignRight = true),
+                TableColumn("Pend.", 0.12f, alignRight = true),
+                TableColumn("Status", 0.14f)
+            )
+            val itemRows = rec.items.map { item ->
+                val reqLabel = when {
+                    item.requestDateMillis != null -> ExportFormatting.formatDatePtBr(item.requestDateMillis)
+                    item.status == ReimbursementStatus.PENDING_DUE -> "—"
+                    else -> "Indisponível"
+                }
+                val installmentsTag = if (item.receiptInstallmentCount > 1) " (${item.receiptInstallmentCount}x)" else ""
+                TableRowSpec(
+                    cells = listOf(
+                        "[${item.kind.labelPt}] ${item.description}".take(28),
+                        ExportFormatting.formatDatePtBr(item.competencyDateMillis),
+                        reqLabel,
+                        CurrencyFormatter.formatCents(item.amountDueCents),
+                        "${CurrencyFormatter.formatCents(item.amountReceivedCents)}$installmentsTag",
+                        CurrencyFormatter.formatCents(item.amountPendingCents),
+                        ExportFormatting.reimbursementStatusLabelPt(item.status).take(14)
+                    ),
+                    tone = when (item.status) {
+                        ReimbursementStatus.RECEIVED -> AccentTone.POSITIVE
+                        ReimbursementStatus.REQUESTED -> AccentTone.CYAN
+                        else -> AccentTone.AMBER
+                    }
+                )
+            }
+            p.addTable(itemCols, itemRows)
+        } else if (vb.workCount == 0 && vb.personalCount == 0) {
+            p.addBlock(
+                PdfBlock.CalloutBox(
+                    title = "Sem Registros Veiculares no Período",
+                    bodyLines = listOf("Nenhum custo veicular ou reembolso registrado para $periodLabel."),
+                    tone = AccentTone.NEUTRAL
+                )
+            )
+        }
+
+        // Table 4: Weekly Reimbursement Cycles (strictly scoped to requested period)
+        p.addBlock(PdfBlock.SpacerBlock(6f))
+        if (rec.weeklyCycles.isNotEmpty()) {
+            val cycleCols = listOf(
+                TableColumn("Ciclo Semanal (Seg–Dom)", 0.28f),
+                TableColumn("Prev. Sexta", 0.14f),
+                TableColumn("Devido", 0.14f, alignRight = true),
+                TableColumn("Recebido", 0.14f, alignRight = true),
+                TableColumn("Pendente", 0.14f, alignRight = true),
+                TableColumn("Status", 0.16f)
+            )
+            val cycleRows = rec.weeklyCycles.map { c ->
+                TableRowSpec(
+                    cells = listOf(
+                        "Sem. ${c.weekLabel} (${c.itemCount})",
+                        ExportFormatting.formatDatePtBr(c.expectedPaymentDateMillis),
+                        CurrencyFormatter.formatCents(c.totalDueCents),
+                        CurrencyFormatter.formatCents(c.totalReceivedCents),
+                        CurrencyFormatter.formatCents(c.totalPendingCents),
+                        ExportFormatting.reimbursementStatusLabelPt(c.status).take(14)
+                    ),
+                    tone = if (c.totalPendingCents > 0L) AccentTone.AMBER else AccentTone.POSITIVE
+                )
+            }
+            p.addTable(cycleCols, cycleRows)
+        } else {
+            p.addBlock(
+                PdfBlock.CalloutBox(
+                    title = "Ciclos Semanais no Período",
+                    bodyLines = listOf("Nenhum ciclo semanal de reembolso no período selecionado ($periodLabel)."),
+                    tone = AccentTone.NEUTRAL
+                )
+            )
+        }
+
+        // Temporal criterion & date provenance callout (DIV-10)
+        p.addBlock(PdfBlock.SpacerBlock(6f))
+        p.addBlock(
+            PdfBlock.CalloutBox(
+                title = "Critério Temporal & Origem das Datas",
+                bodyLines = wrapText(
+                    "${rec.groupingCriterionLabel}. A data efetiva de caixa/liquidação (DRE) permanece independente e preservada. " +
+                        "Origens: Competência = data do evento/viagem; Solicitação = timestamp imutável de auditoria (ou 'Indisponível' quando ausente); " +
+                        "Recebimento = parcelas ativas 1:N vinculadas ao reimbursementId.",
+                    92
+                ),
+                tone = AccentTone.CYAN
+            )
         )
     }
 

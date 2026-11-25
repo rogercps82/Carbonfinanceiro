@@ -320,8 +320,9 @@ fun MetallicSteelCard(
 }
 
 /**
- * Tactile high-relief machined metallic switch button with pronounced 3D thickness,
- * specular chrome bevel, 48dp minimum touch target, and spring depression animation.
+ * Tactile high-relief machined metallic switch button with pronounced 3D extruded height,
+ * deep cast shadow, double specular chrome bevel, 48dp minimum touch target, and physical
+ * spring depression travel.
  */
 @Composable
 fun MetallicButton(
@@ -336,10 +337,27 @@ fun MetallicButton(
     val grainBrush = rememberBrushedSteelGrainBrush()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val activePressed = isPressed && enabled
+
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.96f else 1f,
+        targetValue = if (activePressed) 0.975f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "metallic_btn_scale"
+    )
+    val slabHeight by animateDpAsState(
+        targetValue = if (activePressed) 2.dp else 7.5.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_btn_slab"
+    )
+    val pressOffsetY by animateDpAsState(
+        targetValue = if (activePressed) 4.5.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_btn_offset_y"
+    )
+    val shadowElevation by animateDpAsState(
+        targetValue = if (activePressed) 3.dp else 14.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_btn_shadow"
     )
 
     val accentColor = when (tone) {
@@ -352,120 +370,219 @@ fun MetallicButton(
 
     val shape = RoundedCornerShape(14.dp)
 
+    // Outer container reserves clean vertical clearance for the tall 3D extruded steel billet skirt & cast shadow
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 50.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else 0.45f
-            }
-            .drawBehind {
-                val r = 14.dp.toPx()
-                // Raised machined steel switch underside thickness (no black backdrop box)
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF3D4758), Color(0xFF1D232E))
-                    ),
-                    topLeft = Offset(0.5.dp.toPx(), if (isPressed) 1.dp.toPx() else 3.dp.toPx()),
-                    size = Size(size.width - 1.dp.toPx(), size.height),
-                    cornerRadius = CornerRadius(r)
-                )
-            }
-            .shadow(
-                elevation = if (isPressed) 2.dp else 6.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color(0x22000000),
-                spotColor = Color(0x38000000)
-            )
-            .clip(shape)
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = ripple(color = accentColor),
-                onClick = onClick
-            )
-            .drawWithContent {
-                val radius = 14.dp.toPx()
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            colors.steelLight,
-                            colors.steelMid,
-                            colors.steelDark
-                        )
-                    ),
-                    cornerRadius = CornerRadius(radius)
-                )
-                drawRoundRect(
-                    brush = grainBrush,
-                    cornerRadius = CornerRadius(radius),
-                    alpha = 0.58f
-                )
-                if (tone != FinancialTone.NEUTRAL) {
+        modifier = modifier.padding(bottom = 8.dp),
+        propagateMinConstraints = true
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 50.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = pressOffsetY.toPx()
+                    alpha = if (enabled) 1f else 0.45f
+                }
+                .drawBehind {
+                    val r = 14.dp.toPx()
+                    val slabPx = slabHeight.toPx()
+
+                    // 1. Deep multi-stage ambient cast shadow beneath the tall extruded button base
                     drawRoundRect(
-                        brush = Brush.horizontalGradient(
+                        color = Color(0x52000000),
+                        topLeft = Offset(0.5.dp.toPx(), slabPx + 5.dp.toPx()),
+                        size = Size(size.width - 1.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r)
+                    )
+                    drawRoundRect(
+                        color = Color(0xA8000000),
+                        topLeft = Offset(0.5.dp.toPx(), slabPx + 2.4.dp.toPx()),
+                        size = Size(size.width - 1.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r)
+                    )
+
+                    // 2. Tall CNC-machined 3D brushed-steel extruded side wall ("altura em alto-relevo")
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.28f),
-                                accentColor.copy(alpha = 0.08f),
-                                Color.Transparent
+                                Color(0xFF5D6C84),
+                                Color(0xFF333D4D),
+                                Color(0xFF161C25)
+                            )
+                        ),
+                        topLeft = Offset(0.5.dp.toPx(), slabPx),
+                        size = Size(size.width - 1.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r)
+                    )
+                    if (tone != FinancialTone.NEUTRAL) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.24f),
+                                    accentColor.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            ),
+                            topLeft = Offset(0.5.dp.toPx(), slabPx),
+                            size = Size(size.width - 1.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(r)
+                        )
+                    }
+
+                    // 3. Crisp metallic chamfer rim along the lower base of the extruded billet wall
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0x78B6C7DE),
+                                Color(0x403D4A5D),
+                                Color(0x88080B10)
+                            ),
+                            start = Offset(0f, size.height),
+                            end = Offset(size.width, size.height + slabPx)
+                        ),
+                        topLeft = Offset(0.5.dp.toPx(), slabPx),
+                        size = Size(size.width - 1.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
+                }
+                .shadow(
+                    elevation = shadowElevation,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = Color(0x30000000),
+                    spotColor = Color(0x52000000)
+                )
+                .clip(shape)
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = ripple(color = accentColor),
+                    onClick = onClick
+                )
+                .drawWithContent {
+                    val radius = 14.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                colors.steelLight,
+                                colors.steelMid,
+                                colors.steelDark
                             )
                         ),
                         cornerRadius = CornerRadius(radius)
                     )
-                }
-                drawContent()
-                // Crisp high-relief bevel rim
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            if (tone == FinancialTone.NEUTRAL) Color(0xCCDFE8F7) else accentColor.copy(alpha = 0.90f),
-                            Color(0xFF12161D),
-                            Color(0xFF050608)
+                    drawRoundRect(
+                        brush = grainBrush,
+                        cornerRadius = CornerRadius(radius),
+                        alpha = 0.62f
+                    )
+                    // Pronounced 3D crown-to-shoulder vertical volume shading
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x28FFFFFF),
+                                Color.Transparent,
+                                Color(0x54010204)
+                            )
+                        ),
+                        cornerRadius = CornerRadius(radius)
+                    )
+                    if (tone != FinancialTone.NEUTRAL) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.30f),
+                                    accentColor.copy(alpha = 0.10f),
+                                    Color.Transparent
+                                )
+                            ),
+                            cornerRadius = CornerRadius(radius)
                         )
-                    ),
-                    cornerRadius = CornerRadius(radius),
-                    style = Stroke(width = 1.9.dp.toPx())
-                )
-                // Specular top switch highlight
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color(0x99FFFFFF), Color.Transparent)
-                    ),
-                    start = Offset(radius * 0.7f, 1.4.dp.toPx()),
-                    end = Offset(size.width - radius * 0.7f, 1.4.dp.toPx()),
-                    strokeWidth = 1.2.dp.toPx()
-                )
-            }
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+                    }
+                    drawContent()
+                    // Thick high-relief outer chamfer bevel
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                if (tone == FinancialTone.NEUTRAL) Color(0xE0E8F1FF) else accentColor.copy(alpha = 0.94f),
+                                Color(0xFF3E4858),
+                                Color(0xFF0A0D12),
+                                Color(0xFF020304)
+                            ),
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height)
+                        ),
+                        cornerRadius = CornerRadius(radius),
+                        style = Stroke(width = 2.6.dp.toPx())
+                    )
+                    // Secondary inner CNC terrace bevel step
+                    val innerInset = 2.8.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0x66EEF5FF),
+                                Color.Transparent,
+                                Color(0x66000000)
+                            ),
+                            start = Offset(innerInset, innerInset),
+                            end = Offset(size.width - innerInset, size.height - innerInset)
+                        ),
+                        topLeft = Offset(innerInset, innerInset),
+                        size = Size(size.width - innerInset * 2, size.height - innerInset * 2),
+                        cornerRadius = CornerRadius((radius - innerInset).coerceAtLeast(3f)),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                    // Luminous top specular chrome switch highlight
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color(0xCCFFFFFF), Color(0x88E2ECFA), Color.Transparent)
+                        ),
+                        start = Offset(radius * 0.6f, 1.8.dp.toPx()),
+                        end = Offset(size.width - radius * 0.6f, 1.8.dp.toPx()),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                    // Left vertical specular rim highlight reinforcing top-left 3D elevation
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0x78EDF4FF), Color.Transparent)
+                        ),
+                        start = Offset(1.8.dp.toPx(), radius * 0.55f),
+                        end = Offset(1.8.dp.toPx(), size.height * 0.72f),
+                        strokeWidth = 1.2.dp.toPx()
+                    )
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (tone == FinancialTone.NEUTRAL) colors.textPrimary else accentColor,
-                    modifier = Modifier.size(18.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (tone == FinancialTone.NEUTRAL) colors.textPrimary else accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                EngravedText(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    tone = tone,
+                    glowEnabled = tone != FinancialTone.NEUTRAL
                 )
-                Spacer(modifier = Modifier.width(8.dp))
             }
-            EngravedText(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                tone = tone,
-                glowEnabled = tone != FinancialTone.NEUTRAL
-            )
         }
     }
 }
 
 /**
- * Compact metallic pill filter chip with raised bevel and active LED glow.
+ * Compact metallic pill filter chip with raised 3D machined extrusion wall, bevel rim,
+ * active LED glow, and tactile press travel.
  */
 @Composable
 fun MetallicFilterChip(
@@ -476,69 +593,181 @@ fun MetallicFilterChip(
     accentColor: Color = LocalVexFinColors.current.incomeGreen
 ) {
     val colors = LocalVexFinColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val slabHeight by animateDpAsState(
+        targetValue = when {
+            isPressed -> 1.5.dp
+            selected -> 5.2.dp
+            else -> 4.5.dp
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_chip_slab"
+    )
+    val pressOffsetY by animateDpAsState(
+        targetValue = if (isPressed) 2.8.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_chip_offset_y"
+    )
+    val shadowElevation by animateDpAsState(
+        targetValue = when {
+            isPressed -> 2.dp
+            selected -> 10.dp
+            else -> 8.dp
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "metallic_chip_shadow"
+    )
+
     val shape = RoundedCornerShape(12.dp)
 
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .shadow(
-                elevation = 4.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color(0x1E000000),
-                spotColor = Color(0x34000000)
-            )
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .drawWithContent {
-                val r = 12.dp.toPx()
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = if (selected) {
-                            listOf(colors.steelLight, colors.steelCore)
-                        } else {
-                            listOf(colors.steelMid, colors.steelDark)
-                        }
-                    ),
-                    cornerRadius = CornerRadius(r)
-                )
-                if (selected) {
+        modifier = modifier.padding(bottom = 5.5.dp),
+        propagateMinConstraints = true
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                .graphicsLayer {
+                    translationY = pressOffsetY.toPx()
+                }
+                .drawBehind {
+                    val r = 12.dp.toPx()
+                    val slabPx = slabHeight.toPx()
+
+                    // 1. Cast depth shadow beneath the extruded chip wall
                     drawRoundRect(
-                        color = accentColor.copy(alpha = 0.16f),
+                        color = Color(0x8A000000),
+                        topLeft = Offset(0.4.dp.toPx(), slabPx + 2.2.dp.toPx()),
+                        size = Size(size.width - 0.8.dp.toPx(), size.height),
                         cornerRadius = CornerRadius(r)
                     )
+
+                    // 2. Raised 3D brushed-steel extruded underside wall
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF536177),
+                                Color(0xFF2D3645),
+                                Color(0xFF141922)
+                            )
+                        ),
+                        topLeft = Offset(0.4.dp.toPx(), slabPx),
+                        size = Size(size.width - 0.8.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r)
+                    )
+                    if (selected) {
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = 0.20f),
+                            topLeft = Offset(0.4.dp.toPx(), slabPx),
+                            size = Size(size.width - 0.8.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(r)
+                        )
+                    }
+                    // 3. Lower metallic edge highlight along extruded wall bottom
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0x66AEC0D8),
+                                Color(0x363A4658),
+                                Color(0x7807090D)
+                            ),
+                            start = Offset(0f, size.height),
+                            end = Offset(size.width, size.height + slabPx)
+                        ),
+                        topLeft = Offset(0.4.dp.toPx(), slabPx),
+                        size = Size(size.width - 0.8.dp.toPx(), size.height),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
                 }
-                drawContent()
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colors = if (selected) {
-                            listOf(accentColor.copy(alpha = 0.92f), Color(0xFF0A0C10))
-                        } else {
-                            listOf(colors.steelHighlight.copy(alpha = 0.45f), Color(0xFF080A0D))
-                        }
-                    ),
-                    cornerRadius = CornerRadius(r),
-                    style = Stroke(width = if (selected) 1.6.dp.toPx() else 1.2.dp.toPx())
+                .shadow(
+                    elevation = shadowElevation,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = Color(0x28000000),
+                    spotColor = Color(0x46000000)
                 )
-            }
-            .padding(horizontal = 14.dp, vertical = 9.dp)
-    ) {
-        EngravedText(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            tone = if (selected) {
-                when (accentColor) {
-                    colors.expenseRed -> FinancialTone.NEGATIVE
-                    colors.warningAmber -> FinancialTone.WARNING
-                    colors.telemetryCyan -> FinancialTone.TELEMETRY
-                    else -> FinancialTone.POSITIVE
+                .clip(shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(color = accentColor),
+                    onClick = onClick
+                )
+                .drawWithContent {
+                    val r = 12.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = if (selected) {
+                                listOf(colors.steelLight, colors.steelCore)
+                            } else {
+                                listOf(colors.steelMid, colors.steelDark)
+                            }
+                        ),
+                        cornerRadius = CornerRadius(r)
+                    )
+                    // 3D top crown lighting & lower shoulder shading
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x22FFFFFF),
+                                Color.Transparent,
+                                Color(0x46010204)
+                            )
+                        ),
+                        cornerRadius = CornerRadius(r)
+                    )
+                    if (selected) {
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = 0.16f),
+                            cornerRadius = CornerRadius(r)
+                        )
+                    }
+                    drawContent()
+                    // High-relief chamfer bevel rim
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = if (selected) {
+                                listOf(accentColor.copy(alpha = 0.94f), Color(0xFF283140), Color(0xFF06080C))
+                            } else {
+                                listOf(colors.steelHighlight.copy(alpha = 0.72f), Color(0xFF283140), Color(0xFF05070A))
+                            },
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height)
+                        ),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(width = if (selected) 2.1.dp.toPx() else 1.8.dp.toPx())
+                    )
+                    // Specular top bevel highlight line
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color(0x99FFFFFF), Color.Transparent)
+                        ),
+                        start = Offset(r * 0.65f, 1.4.dp.toPx()),
+                        end = Offset(size.width - r * 0.65f, 1.4.dp.toPx()),
+                        strokeWidth = 1.2.dp.toPx()
+                    )
                 }
-            } else {
-                FinancialTone.NEUTRAL
-            },
-            glowEnabled = selected
-        )
+                .padding(horizontal = 14.dp, vertical = 9.dp)
+        ) {
+            EngravedText(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                tone = if (selected) {
+                    when (accentColor) {
+                        colors.expenseRed -> FinancialTone.NEGATIVE
+                        colors.warningAmber -> FinancialTone.WARNING
+                        colors.telemetryCyan -> FinancialTone.TELEMETRY
+                        else -> FinancialTone.POSITIVE
+                    }
+                } else {
+                    FinancialTone.NEUTRAL
+                },
+                glowEnabled = selected
+            )
+        }
     }
 }
 

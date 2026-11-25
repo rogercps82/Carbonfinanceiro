@@ -116,6 +116,8 @@ object ReportCsvExporter {
             CsvExportDataset.TOP_EXPENSES -> writeTopExpensesTable(sb, context)
             CsvExportDataset.HISTORICAL_INDICATORS -> writeIndicatorsTable(sb, context)
             CsvExportDataset.REIMBURSEMENTS_VEHICLES -> writeVehicleReconciliationTable(sb, context)
+            CsvExportDataset.ANNUAL_CONSOLIDATED -> writeAnnualConsolidatedTable(sb, context)
+            CsvExportDataset.YEAR_COMPARISON -> writeYearComparisonTable(sb, context)
         }
 
         val fileName = ExportFormatting.buildSafeFileName(
@@ -344,36 +346,70 @@ object ReportCsvExporter {
                 )
             )
         }
-        // Summary lines
-        appendRow(
-            sb,
-            listOf(
-                "MÉDIA (${evo.window.labelPt})",
-                "",
-                regime,
-                ExportFormatting.formatCsvDecimal(evo.averageMonthlyIncomeCents),
-                ExportFormatting.formatCsvDecimal(evo.averageMonthlyExpenseCents),
-                ExportFormatting.formatCsvDecimal(evo.averageMonthlyNetCents),
-                "",
-                "",
-                ""
-            )
-        )
-        if (evo.hasYoYData) {
+        val activeRegime = context.report.filter.regime
+        // Summary lines (DIV-01: strictly separate EFFECTIVE cols 3..5 vs PLANNED cols 6..8)
+        if (activeRegime == ReportRegime.EFFECTIVE) {
             appendRow(
                 sb,
                 listOf(
-                    "YoY (${evo.yoyCurrentYearLabel} vs ${evo.yoyPreviousYearLabel})",
-                    "Variação %",
-                    regime,
-                    ExportFormatting.formatCsvPercent(evo.yoyIncomeDeltaPercent),
-                    ExportFormatting.formatCsvPercent(evo.yoyExpenseDeltaPercent),
+                    "MÉDIA (${evo.window.labelPt})",
                     "",
+                    regime,
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyIncomeCents),
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyExpenseCents),
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyNetCents),
                     "",
                     "",
                     ""
                 )
             )
+            if (evo.hasYoYData) {
+                appendRow(
+                    sb,
+                    listOf(
+                        "YoY (${evo.yoyCurrentYearLabel} vs ${evo.yoyPreviousYearLabel})",
+                        "Variação %",
+                        regime,
+                        ExportFormatting.formatCsvPercent(evo.yoyIncomeDeltaPercent),
+                        ExportFormatting.formatCsvPercent(evo.yoyExpenseDeltaPercent),
+                        "",
+                        "",
+                        "",
+                        ""
+                    )
+                )
+            }
+        } else {
+            appendRow(
+                sb,
+                listOf(
+                    "MÉDIA (${evo.window.labelPt})",
+                    "",
+                    regime,
+                    "",
+                    "",
+                    "",
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyIncomeCents),
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyExpenseCents),
+                    ExportFormatting.formatCsvDecimal(evo.averageMonthlyNetCents)
+                )
+            )
+            if (evo.hasYoYData) {
+                appendRow(
+                    sb,
+                    listOf(
+                        "YoY (${evo.yoyCurrentYearLabel} vs ${evo.yoyPreviousYearLabel})",
+                        "Variação %",
+                        regime,
+                        "",
+                        "",
+                        "",
+                        ExportFormatting.formatCsvPercent(evo.yoyIncomeDeltaPercent),
+                        ExportFormatting.formatCsvPercent(evo.yoyExpenseDeltaPercent),
+                        ""
+                    )
+                )
+            }
         }
         return evo.points.size
     }
@@ -429,7 +465,7 @@ object ReportCsvExporter {
                 "Despesas Recorrentes / Fixas",
                 regime.labelPt,
                 ExportFormatting.formatCsvDecimal(rec.recurringTotalCents),
-                ExportFormatting.formatCsvPercent(rec.fixedShareOfExpensesPercent),
+                if (rec.hasExpenseBase) ExportFormatting.formatCsvPercent(rec.fixedShareOfExpensesPercent) else "Sem base",
                 rec.recurringCount.toString()
             )
         )
@@ -439,7 +475,7 @@ object ReportCsvExporter {
                 "Despesas Variáveis",
                 regime.labelPt,
                 ExportFormatting.formatCsvDecimal(rec.variableTotalCents),
-                ExportFormatting.formatCsvPercent((100f - rec.fixedShareOfExpensesPercent).coerceAtLeast(0f)),
+                if (rec.hasExpenseBase) ExportFormatting.formatCsvPercent(rec.variableShareOfExpensesPercent) else "Sem base",
                 rec.variableCount.toString()
             )
         )
@@ -626,6 +662,11 @@ object ReportCsvExporter {
             } else {
                 "Não (Previsão / Direito a receber)"
             }
+            val requestDateText = when {
+                item.requestDateMillis != null -> ExportFormatting.formatDatePtBr(item.requestDateMillis)
+                item.status == ReimbursementStatus.PENDING_DUE -> ""
+                else -> "Indisponível"
+            }
             appendRow(
                 sb,
                 listOf(
@@ -639,7 +680,7 @@ object ReportCsvExporter {
                     ExportFormatting.formatCsvDecimal(item.amountReceivedCents),
                     ExportFormatting.formatCsvDecimal(item.amountPendingCents),
                     ExportFormatting.formatDatePtBr(item.competencyDateMillis),
-                    ExportFormatting.formatDatePtBr(item.requestDateMillis),
+                    requestDateText,
                     ExportFormatting.formatDatePtBr(item.expectedPaymentDateMillis),
                     ExportFormatting.formatDatePtBr(item.receiptDateMillis),
                     ExportFormatting.reimbursementStatusLabelPt(item.status),
@@ -649,7 +690,7 @@ object ReportCsvExporter {
             rowCount++
         }
 
-        // Weekly Reimbursement Cycles
+        // Weekly Reimbursement Cycles (strictly scoped to the requested period — never leaked from other periods)
         rec.weeklyCycles.forEach { cycle ->
             appendRow(
                 sb,
@@ -674,19 +715,246 @@ object ReportCsvExporter {
             rowCount++
         }
 
-        // Summary reconciliation block
+        // Summary reconciliation block (exact accounting closure — does not increment dataRowCount)
         sb.append(LINE_END)
         appendRow(sb, listOf("RESUMO CONCILIADO ($periodLabel)", "Valor"))
+        appendRow(sb, listOf("Critério de Agrupamento", rec.groupingCriterionLabel))
+        appendRow(sb, listOf("Distinção Temporal", "Competência do evento (viagem/ocorrência) separada da data efetiva de caixa (DRE)"))
+        appendRow(sb, listOf("Origem das Datas", "Competência = data do evento; Solicitação = registro original de auditoria (ou Indisponível); Recebimento = parcelas ativas 1:N (reimbursementId)"))
         appendRow(sb, listOf("Custos WORK (período)", ExportFormatting.formatCsvDecimal(vb.workCents)))
         appendRow(sb, listOf("Custos PERSONAL (período)", ExportFormatting.formatCsvDecimal(vb.personalCents)))
         appendRow(sb, listOf("Manutenção (estritamente despesa)", ExportFormatting.formatCsvDecimal(vb.maintenanceCents)))
-        appendRow(sb, listOf("Reembolsos Pendentes Não Solicitados (período)", ExportFormatting.formatCsvDecimal(rec.pendingUnrequestedCents)))
-        appendRow(sb, listOf("Reembolsos Solicitados (período)", ExportFormatting.formatCsvDecimal(rec.requestedCents)))
-        appendRow(sb, listOf("Reembolsos Efetivamente Recebidos (período)", ExportFormatting.formatCsvDecimal(rec.effectivelyReceivedCents)))
-        appendRow(sb, listOf("Saldo Pendente de Reembolsos (período)", ExportFormatting.formatCsvDecimal(rec.netPendingCents)))
+        appendRow(sb, listOf("Reembolsos Pendentes Não Solicitados — PENDING_DUE (período)", ExportFormatting.formatCsvDecimal(rec.pendingUnrequestedCents)))
+        appendRow(sb, listOf("Reembolsos Solicitados — REQUESTED (período)", ExportFormatting.formatCsvDecimal(rec.requestedCents)))
+        appendRow(sb, listOf("Reembolsos Parciais — PARTIALLY_RECEIVED Devido (período)", ExportFormatting.formatCsvDecimal(rec.partiallyReceivedDueCents)))
+        appendRow(sb, listOf("Reembolsos Parciais — PARTIALLY_RECEIVED Pago (período)", ExportFormatting.formatCsvDecimal(rec.partiallyReceivedPaidCents)))
+        appendRow(sb, listOf("Reembolsos Parciais — PARTIALLY_RECEIVED Saldo Pendente (período)", ExportFormatting.formatCsvDecimal(rec.partiallyReceivedPendingCents)))
+        appendRow(sb, listOf("Saldo Pendente Líquido Total — Não Solicitado + Solicitado + Parcial Pendente (período)", ExportFormatting.formatCsvDecimal(rec.netPendingCents)))
+        appendRow(sb, listOf("KM Pendente (período)", ExportFormatting.formatCsvDecimal(rec.kmPendingCents)))
+        appendRow(sb, listOf("Pedágio Pendente (período)", ExportFormatting.formatCsvDecimal(rec.tollPendingCents)))
+        appendRow(sb, listOf("Reembolsos Efetivamente Recebidos — Separado do Pendente (período)", ExportFormatting.formatCsvDecimal(rec.effectivelyReceivedCents)))
+        appendRow(sb, listOf("Ciclos Semanais no Período", if (rec.weeklyCycles.isEmpty()) "Nenhum ciclo semanal no período" else "${rec.weeklyCycles.size} ciclo(s)"))
         appendRow(sb, listOf("Total Contas a Receber em Aberto (geral)", ExportFormatting.formatCsvDecimal(rec.totalAccountsReceivableCents)))
 
+        if (rec.byVehicle.isNotEmpty()) {
+            sb.append(LINE_END)
+            appendRow(sb, listOf("CONCILIAÇÃO POR VEÍCULO ($periodLabel)", "WORK", "PERSONAL", "Manutenção", "Reemb. Devido", "Reemb. Recebido", "Reemb. Pendente"))
+            rec.byVehicle.forEach { v ->
+                appendRow(
+                    sb,
+                    listOf(
+                        v.vehicleLabel,
+                        ExportFormatting.formatCsvDecimal(v.workCents),
+                        ExportFormatting.formatCsvDecimal(v.personalCents),
+                        ExportFormatting.formatCsvDecimal(v.maintenanceCents),
+                        ExportFormatting.formatCsvDecimal(v.reimbursementDueCents),
+                        ExportFormatting.formatCsvDecimal(v.reimbursementReceivedCents),
+                        ExportFormatting.formatCsvDecimal(v.reimbursementPendingCents)
+                    )
+                )
+            }
+        }
+
         return rowCount
+    }
+
+    private fun writeAnnualConsolidatedTable(sb: StringBuilder, context: ReportExportContext): Int {
+        val annual = context.report.annualConsolidated
+        appendRow(
+            sb,
+            listOf(
+                "Ano",
+                "Competência",
+                "Mês",
+                "Receita Efetiva",
+                "Despesa Efetiva",
+                "Resultado Efetivo",
+                "Receita Prevista",
+                "Despesa Prevista",
+                "Resultado Projetado",
+                "Status do Período"
+            )
+        )
+        annual.months.forEach { m ->
+            appendRow(
+                sb,
+                listOf(
+                    annual.year.toString(),
+                    m.monthKey,
+                    m.monthLabel,
+                    ExportFormatting.formatCsvDecimal(m.effectiveIncomeCents),
+                    ExportFormatting.formatCsvDecimal(m.effectiveExpenseCents),
+                    ExportFormatting.formatCsvDecimal(m.effectiveNetCents),
+                    ExportFormatting.formatCsvDecimal(m.plannedIncomeCents),
+                    ExportFormatting.formatCsvDecimal(m.plannedExpenseCents),
+                    ExportFormatting.formatCsvDecimal(m.plannedNetCents),
+                    ExportFormatting.periodStatusLabelPt(m.periodStatus)
+                )
+            )
+        }
+        sb.append(LINE_END)
+        appendRow(
+            sb,
+            listOf(
+                annual.year.toString(),
+                "TOTAL_ANUAL",
+                "Total ${annual.year} (Jan–Dez)",
+                ExportFormatting.formatCsvDecimal(annual.totalEffectiveIncomeCents),
+                ExportFormatting.formatCsvDecimal(annual.totalEffectiveExpenseCents),
+                ExportFormatting.formatCsvDecimal(annual.totalEffectiveNetCents),
+                ExportFormatting.formatCsvDecimal(annual.totalPlannedIncomeCents),
+                ExportFormatting.formatCsvDecimal(annual.totalPlannedExpenseCents),
+                ExportFormatting.formatCsvDecimal(annual.totalPlannedNetCents),
+                if (annual.isPartialCurrentYear) "ANO EM ANDAMENTO" else "COMPLETO"
+            )
+        )
+        val activeRegime = context.report.filter.regime
+        if (activeRegime == ReportRegime.EFFECTIVE) {
+            appendRow(
+                sb,
+                listOf(
+                    annual.year.toString(),
+                    "MEDIA_MENSAL",
+                    "Média Real (${annual.activeMonthsCount} mês(es) ativo(s))",
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyEffectiveIncomeCents),
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyEffectiveExpenseCents),
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyEffectiveNetCents),
+                    "",
+                    "",
+                    "",
+                    annual.averageCriterionLabel
+                )
+            )
+            annual.bestMonth?.let { best ->
+                appendRow(sb, listOf(annual.year.toString(), "MELHOR_MES", best.monthLabel, "", "", ExportFormatting.formatCsvDecimal(best.effectiveNetCents), "", "", "", "Efetivado"))
+            }
+            annual.worstMonth?.let { worst ->
+                appendRow(sb, listOf(annual.year.toString(), "PIOR_MES", worst.monthLabel, "", "", ExportFormatting.formatCsvDecimal(worst.effectiveNetCents), "", "", "", "Efetivado"))
+            }
+        } else {
+            appendRow(
+                sb,
+                listOf(
+                    annual.year.toString(),
+                    "MEDIA_MENSAL",
+                    "Média Prevista (${annual.activePlannedMonthsCount} mês(es) ativo(s))",
+                    "",
+                    "",
+                    "",
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyPlannedIncomeCents),
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyPlannedExpenseCents),
+                    ExportFormatting.formatCsvDecimal(annual.averageMonthlyPlannedNetCents),
+                    annual.plannedAverageCriterionLabel
+                )
+            )
+            annual.bestPlannedMonth?.let { best ->
+                appendRow(sb, listOf(annual.year.toString(), "MELHOR_MES", best.monthLabel, "", "", "", "", "", ExportFormatting.formatCsvDecimal(best.plannedNetCents), "Previsto"))
+            }
+            annual.worstPlannedMonth?.let { worst ->
+                appendRow(sb, listOf(annual.year.toString(), "PIOR_MES", worst.monthLabel, "", "", "", "", "", ExportFormatting.formatCsvDecimal(worst.plannedNetCents), "Previsto"))
+            }
+        }
+        return annual.months.size
+    }
+
+    private fun writeYearComparisonTable(sb: StringBuilder, context: ReportExportContext): Int {
+        val cmp = context.report.yearComparison
+        val regime = cmp.regime
+        val regimeLabel = regime.labelPt
+        val regimeAdjFem = if (regime == ReportRegime.EFFECTIVE) "Efetiva" else "Prevista"
+        val regimeAdjMasc = if (regime == ReportRegime.EFFECTIVE) "Efetivo" else "Previsto"
+        appendRow(
+            sb,
+            listOf(
+                "Escopo",
+                "Indicador",
+                "Ano ${cmp.yearA}",
+                "Ano ${cmp.yearB}",
+                "Diferença (R$)",
+                "Variação (%)",
+                "Critério"
+            )
+        )
+        if (cmp.isSameYearInvalid) {
+            appendRow(
+                sb,
+                listOf(
+                    "Validação • $regimeLabel",
+                    "Comparação inválida",
+                    "",
+                    "",
+                    "",
+                    "",
+                    cmp.criterionLabel
+                )
+            )
+            return 0
+        }
+        val annualScope = if (cmp.isYtdMode && cmp.ytdCutoffMonth != null) {
+            "Anual YTD (Jan–${FinancialRulesEngine.monthShortNamePt(cmp.ytdCutoffMonth)}) • $regimeLabel"
+        } else {
+            "Anual (Jan–Dez) • $regimeLabel"
+        }
+        val sameMonthScope = "Mesmo Mês (${cmp.sameMonthShortName}) • $regimeLabel"
+        val sameMonthCriterion = "${cmp.sameMonthShortName}/${cmp.yearA} vs ${cmp.sameMonthShortName}/${cmp.yearB} • Regime $regimeLabel"
+        val rows = listOf(
+            listOf(
+                annualScope,
+                "Receita $regimeAdjFem",
+                ExportFormatting.formatCsvDecimal(cmp.activeYearAIncomeCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeYearBIncomeCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeIncomeDiffCents),
+                cmp.activeIncomeDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                cmp.criterionLabel
+            ),
+            listOf(
+                annualScope,
+                "Despesa $regimeAdjFem",
+                ExportFormatting.formatCsvDecimal(cmp.activeYearAExpenseCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeYearBExpenseCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeExpenseDiffCents),
+                cmp.activeExpenseDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                cmp.criterionLabel
+            ),
+            listOf(
+                annualScope,
+                "Resultado $regimeAdjMasc",
+                ExportFormatting.formatCsvDecimal(cmp.activeYearANetCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeYearBNetCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeNetDiffCents),
+                cmp.activeNetDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                cmp.criterionLabel
+            ),
+            listOf(
+                sameMonthScope,
+                "Receita $regimeAdjFem (${cmp.sameMonthShortName})",
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearAIncomeCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearBIncomeCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthIncomeDiffCents),
+                cmp.activeSameMonthIncomeDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                sameMonthCriterion
+            ),
+            listOf(
+                sameMonthScope,
+                "Despesa $regimeAdjFem (${cmp.sameMonthShortName})",
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearAExpenseCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearBExpenseCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthExpenseDiffCents),
+                cmp.activeSameMonthExpenseDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                sameMonthCriterion
+            ),
+            listOf(
+                sameMonthScope,
+                "Resultado $regimeAdjMasc (${cmp.sameMonthShortName})",
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearANetCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthYearBNetCents),
+                ExportFormatting.formatCsvDecimal(cmp.activeSameMonthNetDiffCents),
+                cmp.activeSameMonthNetDiffPercent?.let { ExportFormatting.formatCsvPercent(it) } ?: "Sem base anterior",
+                sameMonthCriterion
+            )
+        )
+        rows.forEach { appendRow(sb, it) }
+        return rows.size
     }
 
     internal fun escapeCsvField(value: String): String {

@@ -1,13 +1,18 @@
 package com.example.domain.rules
 
 import com.example.data.local.AccountEntity
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.CategoryEntity
+import com.example.data.local.FinancialPeriodEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
 import com.example.domain.model.AccountType
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.AdvancedReportFilter
+import com.example.domain.model.AnnualConsolidatedReport
+import com.example.domain.model.AnnualMonthBreakdownRow
 import com.example.domain.model.BalanceEvolutionReport
 import com.example.domain.model.BalanceHistoryPoint
 import com.example.domain.model.CategoryBreakdownItem
@@ -18,6 +23,7 @@ import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.HistoricalIndicatorPoint
 import com.example.domain.model.HistoricalIndicatorsReport
 import com.example.domain.model.MonthlyEvolutionPoint
+import com.example.domain.model.PeriodStatus
 import com.example.domain.model.ProjectedCashFlowBucket
 import com.example.domain.model.ProjectedCashFlowReport
 import com.example.domain.model.RecurrenceFrequency
@@ -35,8 +41,10 @@ import com.example.domain.model.TrendDirection
 import com.example.domain.model.TripMode
 import com.example.domain.model.VehicleCostType
 import com.example.domain.model.VehicleModeBreakdown
+import com.example.domain.model.VehiclePerVehicleSummary
 import com.example.domain.model.VehicleReconciliationReport
 import com.example.domain.model.WeeklyReimbursementCycle
+import com.example.domain.model.YearComparisonReport
 import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -60,7 +68,10 @@ internal object AdvancedReportsCalculator {
         nowMillis: Long = System.currentTimeMillis(),
         vehicleEvents: List<VehicleEventEntity> = emptyList(),
         reimbursements: List<ReimbursementEntity> = emptyList(),
-        weeklyReimbursementCycles: List<WeeklyReimbursementCycle> = emptyList()
+        weeklyReimbursementCycles: List<WeeklyReimbursementCycle> = emptyList(),
+        periods: List<FinancialPeriodEntity> = emptyList(),
+        vehicles: List<VehicleEntity> = emptyList(),
+        auditLogs: List<AuditLogEntity> = emptyList()
     ): AdvancedFinancialReport {
         val (rangeStart, rangeEnd) = filter.period.resolveRange()
         val categoryMap = categories.associateBy { it.id }
@@ -98,7 +109,8 @@ internal object AdvancedReportsCalculator {
         // 3. Monthly (6m / 12m) & Annual (YoY) Evolution
         val evolution = computeEvolution(
             scopedOperational = scopedOperational,
-            filter = filter
+            filter = filter,
+            nowMillis = nowMillis
         )
 
         // 4. Historical Balance Evolution (consolidated liquid accounts OR selected account scope)
@@ -142,13 +154,31 @@ internal object AdvancedReportsCalculator {
 
         // 9. Vehicle Operational Costs (WORK vs PERSONAL) & Reimbursement Reconciliation
         val vehicleReconciliation = computeVehicleReconciliation(
+            allTransactions = transactions,
             activeAll = activeAll,
             vehicleEvents = vehicleEvents,
             reimbursements = reimbursements,
             weeklyReimbursementCycles = weeklyReimbursementCycles,
+            vehicles = vehicles,
+            auditLogs = auditLogs,
             filter = filter,
             rangeStart = rangeStart,
             rangeEnd = rangeEnd
+        )
+
+        // 10. Consolidated Annual Report (fixed Jan–Dec 12 months) & Flexible Year Comparison
+        val annualConsolidated = computeAnnualConsolidated(
+            scopedOperational = scopedOperational,
+            periods = periods,
+            targetYear = yearOf(filter.period.referenceMillis),
+            regime = filter.regime,
+            nowMillis = nowMillis
+        )
+        val yearComparison = computeYearComparison(
+            scopedOperational = scopedOperational,
+            periods = periods,
+            filter = filter,
+            nowMillis = nowMillis
         )
 
         return AdvancedFinancialReport(
@@ -162,7 +192,9 @@ internal object AdvancedReportsCalculator {
             recurringExpenses = recurringExpenses,
             topExpenses = topExpenses,
             historicalIndicators = historicalIndicators,
-            vehicleReconciliation = vehicleReconciliation
+            vehicleReconciliation = vehicleReconciliation,
+            annualConsolidated = annualConsolidated,
+            yearComparison = yearComparison
         )
     }
 
@@ -298,7 +330,8 @@ internal object AdvancedReportsCalculator {
 
     private fun computeEvolution(
         scopedOperational: List<TransactionEntity>,
-        filter: AdvancedReportFilter
+        filter: AdvancedReportFilter,
+        nowMillis: Long
     ): EvolutionComparisonReport {
         val monthsCount = filter.evolutionWindow.months
         val refCal = Calendar.getInstance().apply {
@@ -344,20 +377,43 @@ internal object AdvancedReportsCalculator {
         val momExp = if (last != null && prev != null) percentDelta(ptExpense(last), ptExpense(prev)) else null
         val momNet = if (last != null && prev != null) percentDelta(ptNet(last), ptNet(prev)) else null
 
-        // Averages across active months with data (or window length if all empty)
-        val activeMonthCount = points.count { ptIncome(it) > 0L || ptExpense(it) > 0L }.coerceAtLeast(1)
-        val avgInc = points.sumOf { ptIncome(it) } / activeMonthCount
-        val avgExp = points.sumOf { ptExpense(it) } / activeMonthCount
+        // Averages across active months with data (DIV-12: consistent rounding & avgNet == avgInc - avgExp)
+        val activeMonthCount = points.count { ptIncome(it) > 0L || ptExpense(it) > 0L }
+        val avgInc = roundedAverageCents(points.sumOf { ptIncome(it) }, activeMonthCount)
+        val avgExp = roundedAverageCents(points.sumOf { ptExpense(it) }, activeMonthCount)
         val avgNet = avgInc - avgExp
 
         // Annual YoY comparison (current calendar year vs previous calendar year)
+        // DIV-04: when currentYear == nowYear, enforce equivalent YTD cutoff on both years
         val currentYear = refCal.get(Calendar.YEAR)
         val previousYear = currentYear - 1
-        val currentYearTxs = scopedOperational.filter {
-            yearOf(FinancialRulesEngine.effectiveDateMillis(it)) == currentYear
+        val refMonth = refCal.get(Calendar.MONTH) + 1
+        val nowYear = yearOf(nowMillis)
+        val nowMonth = monthOneBasedOf(nowMillis)
+
+        val yoyCutoffMonth: Int? = if (currentYear == nowYear) {
+            val targetCutoff = when {
+                filter.period.type == com.example.domain.model.PeriodFilterType.ANNUAL -> nowMonth
+                filter.regime == ReportRegime.EFFECTIVE -> minOf(refMonth, nowMonth)
+                else -> refMonth
+            }.coerceIn(1, 12)
+            if (targetCutoff < 12) targetCutoff else null
+        } else {
+            null
         }
-        val previousYearTxs = scopedOperational.filter {
-            yearOf(FinancialRulesEngine.effectiveDateMillis(it)) == previousYear
+        val yoyIsYtd = yoyCutoffMonth != null
+        val yoyRangeShort = yoyCutoffMonth?.let { "Jan–${FinancialRulesEngine.monthShortNamePt(it)}" }
+        val yoyPeriodScopeLabel = if (yoyRangeShort != null) "YTD $yoyRangeShort" else "Jan–Dez"
+
+        val currentYearTxs = scopedOperational.filter { tx ->
+            val effDate = FinancialRulesEngine.effectiveDateMillis(tx)
+            yearOf(effDate) == currentYear &&
+                (yoyCutoffMonth == null || monthOneBasedOf(effDate) <= yoyCutoffMonth)
+        }
+        val previousYearTxs = scopedOperational.filter { tx ->
+            val effDate = FinancialRulesEngine.effectiveDateMillis(tx)
+            yearOf(effDate) == previousYear &&
+                (yoyCutoffMonth == null || monthOneBasedOf(effDate) <= yoyCutoffMonth)
         }
 
         val curYrInc = currentYearTxs.filter { it.type == TransactionType.INCOME }.sumOf { amountForRegime(it, filter.regime) }
@@ -366,6 +422,9 @@ internal object AdvancedReportsCalculator {
         val prevYrExp = previousYearTxs.filter { it.type == TransactionType.EXPENSE }.sumOf { amountForRegime(it, filter.regime) }
         val hasYoY = (prevYrInc > 0L || prevYrExp > 0L) && (curYrInc > 0L || curYrExp > 0L)
 
+        val currentYearLabel = if (yoyRangeShort != null) "$currentYear ($yoyRangeShort)" else currentYear.toString()
+        val previousYearLabel = if (yoyRangeShort != null) "$previousYear ($yoyRangeShort)" else previousYear.toString()
+
         return EvolutionComparisonReport(
             window = filter.evolutionWindow,
             points = points,
@@ -373,9 +432,15 @@ internal object AdvancedReportsCalculator {
             momExpenseDeltaPercent = momExp,
             momNetDeltaPercent = momNet,
             hasYoYData = hasYoY,
-            yoyNotice = if (hasYoY) null else "Sem histórico suficiente em $previousYear para comparação anual (YoY).",
-            yoyCurrentYearLabel = currentYear.toString(),
-            yoyPreviousYearLabel = previousYear.toString(),
+            yoyNotice = if (hasYoY) {
+                null
+            } else if (yoyRangeShort != null) {
+                "Sem histórico suficiente em $previousYear ($yoyRangeShort) para comparação anual (YoY)."
+            } else {
+                "Sem histórico suficiente em $previousYear para comparação anual (YoY)."
+            },
+            yoyCurrentYearLabel = currentYearLabel,
+            yoyPreviousYearLabel = previousYearLabel,
             yoyCurrentIncomeCents = curYrInc,
             yoyPreviousIncomeCents = prevYrInc,
             yoyCurrentExpenseCents = curYrExp,
@@ -387,7 +452,10 @@ internal object AdvancedReportsCalculator {
             averageMonthlyNetCents = avgNet,
             incomeTrend = detectTrend(points.map { ptIncome(it).toDouble() }),
             expenseTrend = detectTrend(points.map { ptExpense(it).toDouble() }),
-            netTrend = detectTrend(points.map { ptNet(it).toDouble() })
+            netTrend = detectTrend(points.map { ptNet(it).toDouble() }),
+            yoyIsYtd = yoyIsYtd,
+            yoyCutoffMonth = yoyCutoffMonth,
+            yoyPeriodScopeLabel = yoyPeriodScopeLabel
         )
     }
 
@@ -733,10 +801,16 @@ internal object AdvancedReportsCalculator {
         }
 
         val fixedShareOfIncome = if (periodIncome > 0L) {
-            (recurringTotal.toFloat() / periodIncome.toFloat()) * 100f
+            ((recurringTotal.toDouble() / periodIncome.toDouble()) * 100.0).toFloat()
+                .takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
         } else 0f
         val fixedShareOfExpenses = if (totalExpenses > 0L) {
-            (recurringTotal.toFloat() / totalExpenses.toFloat()) * 100f
+            ((recurringTotal.toDouble() / totalExpenses.toDouble()) * 100.0).toFloat()
+                .takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
+        } else 0f
+        val variableShareOfExpenses = if (totalExpenses > 0L) {
+            ((variableTotal.toDouble() / totalExpenses.toDouble()) * 100.0).toFloat()
+                .takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
         } else 0f
 
         // Evolution of recurring commitments across the selected evolution window
@@ -777,6 +851,7 @@ internal object AdvancedReportsCalculator {
             monthlyCommittedEstimateCents = monthlyCommittedEstimate,
             fixedShareOfIncomePercent = fixedShareOfIncome,
             fixedShareOfExpensesPercent = fixedShareOfExpenses,
+            variableShareOfExpensesPercent = variableShareOfExpenses,
             recurringTransactions = recurringTx,
             evolution = evolution
         )
@@ -901,10 +976,8 @@ internal object AdvancedReportsCalculator {
         )
     }
 
-    private fun percentDelta(current: Long, previous: Long): Float? {
-        if (previous == 0L) return null
-        return ((current - previous).toFloat() / abs(previous).toFloat()) * 100f
-    }
+    private fun percentDelta(current: Long, previous: Long): Float? =
+        FinancialRulesEngine.percentDeltaOrNull(current, previous)
 
     private fun detectTrend(values: List<Double>): TrendDirection {
         val nonZero = values.filter { it != 0.0 }
@@ -924,11 +997,310 @@ internal object AdvancedReportsCalculator {
     private fun yearOf(millis: Long): Int =
         Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.YEAR)
 
+    private fun monthOneBasedOf(millis: Long): Int =
+        Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.MONTH) + 1
+
+    private fun buildYearMonthsRows(
+        year: Int,
+        scopedOperational: List<TransactionEntity>,
+        periodsByKey: Map<String, FinancialPeriodEntity>
+    ): List<AnnualMonthBreakdownRow> {
+        val groupedByKey = scopedOperational
+            .filter { yearOf(FinancialRulesEngine.effectiveDateMillis(it)) == year }
+            .groupBy { CurrencyFormatter.formatMonthKey(FinancialRulesEngine.effectiveDateMillis(it)) }
+
+        return (1..12).map { monthNum ->
+            val key = FinancialRulesEngine.formatPeriodKey(year, monthNum)
+            val txs = groupedByKey[key].orEmpty()
+            val incomes = txs.filter { it.type == TransactionType.INCOME }
+            val expenses = txs.filter { it.type == TransactionType.EXPENSE }
+
+            val effInc = incomes.sumOf { it.effectiveAmountCents }
+            val effExp = expenses.sumOf { it.effectiveAmountCents }
+            val planInc = incomes.sumOf { it.plannedAmountCents }
+            val planExp = expenses.sumOf { it.plannedAmountCents }
+            val hasActivity = txs.isNotEmpty() && (effInc > 0L || effExp > 0L || planInc > 0L || planExp > 0L)
+
+            AnnualMonthBreakdownRow(
+                year = year,
+                monthOneBased = monthNum,
+                monthKey = key,
+                monthLabel = CurrencyFormatter.formatMonthLabel(key),
+                effectiveIncomeCents = effInc,
+                effectiveExpenseCents = effExp,
+                effectiveNetCents = effInc - effExp,
+                plannedIncomeCents = planInc,
+                plannedExpenseCents = planExp,
+                plannedNetCents = planInc - planExp,
+                periodStatus = periodsByKey[key]?.status ?: PeriodStatus.OPEN,
+                hasActivity = hasActivity
+            )
+        }
+    }
+
+    private fun computeAnnualConsolidated(
+        scopedOperational: List<TransactionEntity>,
+        periods: List<FinancialPeriodEntity>,
+        targetYear: Int,
+        regime: ReportRegime,
+        nowMillis: Long
+    ): AnnualConsolidatedReport {
+        val periodsByKey = periods.associateBy { it.periodKey }
+        val months = buildYearMonthsRows(targetYear, scopedOperational, periodsByKey)
+
+        val nowYear = yearOf(nowMillis)
+        val nowMonth = monthOneBasedOf(nowMillis)
+        val isPartialCurrentYear = targetYear == nowYear
+        val elapsedMonthsCount = when {
+            targetYear < nowYear -> 12
+            targetYear == nowYear -> nowMonth.coerceIn(1, 12)
+            else -> 0
+        }
+
+        val totalEffInc = months.sumOf { it.effectiveIncomeCents }
+        val totalEffExp = months.sumOf { it.effectiveExpenseCents }
+        val totalEffNet = totalEffInc - totalEffExp
+
+        val totalPlanInc = months.sumOf { it.plannedIncomeCents }
+        val totalPlanExp = months.sumOf { it.plannedExpenseCents }
+        val totalPlanNet = totalPlanInc - totalPlanExp
+
+        // Effective averages & best/worst (DIV-12: consistent rounding & avgNet == avgInc - avgExp)
+        val activeMonths = months.filter { it.effectiveIncomeCents > 0L || it.effectiveExpenseCents > 0L }
+        val avgDivisor = activeMonths.size
+        val avgEffInc = roundedAverageCents(totalEffInc, avgDivisor)
+        val avgEffExp = roundedAverageCents(totalEffExp, avgDivisor)
+        val avgEffNet = avgEffInc - avgEffExp
+
+        val bestMonth = activeMonths.maxByOrNull { it.effectiveNetCents }
+        val worstMonth = activeMonths.minByOrNull { it.effectiveNetCents }
+
+        val criterion = when {
+            avgDivisor == 0 -> "Sem movimentações efetivas registradas em $targetYear."
+            isPartialCurrentYear -> "Média mensal efetiva sobre $avgDivisor mês(es) com movimento (ano $targetYear em andamento até ${FinancialRulesEngine.monthShortNamePt(nowMonth)}/$targetYear)."
+            else -> "Média mensal efetiva sobre $avgDivisor mês(es) com movimentação em $targetYear (meses zerados não distorcem a média)."
+        }
+
+        // Planned averages & best/worst (DIV-02 & DIV-12: strictly separated, consistent rounding)
+        val activePlannedMonths = months.filter { it.plannedIncomeCents > 0L || it.plannedExpenseCents > 0L }
+        val avgPlanDivisor = activePlannedMonths.size
+        val avgPlanInc = roundedAverageCents(totalPlanInc, avgPlanDivisor)
+        val avgPlanExp = roundedAverageCents(totalPlanExp, avgPlanDivisor)
+        val avgPlanNet = avgPlanInc - avgPlanExp
+
+        val bestPlannedMonth = activePlannedMonths.maxByOrNull { it.plannedNetCents }
+        val worstPlannedMonth = activePlannedMonths.minByOrNull { it.plannedNetCents }
+
+        val plannedCriterion = when {
+            avgPlanDivisor == 0 -> "Sem movimentações previstas registradas em $targetYear."
+            isPartialCurrentYear -> "Média mensal prevista sobre $avgPlanDivisor mês(es) com movimento (ano $targetYear em andamento até ${FinancialRulesEngine.monthShortNamePt(nowMonth)}/$targetYear)."
+            else -> "Média mensal prevista sobre $avgPlanDivisor mês(es) com movimentação em $targetYear (meses zerados não distorcem a média)."
+        }
+
+        return AnnualConsolidatedReport(
+            year = targetYear,
+            months = months,
+            totalEffectiveIncomeCents = totalEffInc,
+            totalEffectiveExpenseCents = totalEffExp,
+            totalEffectiveNetCents = totalEffNet,
+            totalPlannedIncomeCents = totalPlanInc,
+            totalPlannedExpenseCents = totalPlanExp,
+            totalPlannedNetCents = totalPlanNet,
+            bestMonth = bestMonth,
+            worstMonth = worstMonth,
+            averageMonthlyEffectiveIncomeCents = avgEffInc,
+            averageMonthlyEffectiveExpenseCents = avgEffExp,
+            averageMonthlyEffectiveNetCents = avgEffNet,
+            activeMonthsCount = avgDivisor,
+            elapsedMonthsCount = elapsedMonthsCount,
+            averageCriterionLabel = criterion,
+            isPartialCurrentYear = isPartialCurrentYear,
+            regime = regime,
+            bestPlannedMonth = bestPlannedMonth,
+            worstPlannedMonth = worstPlannedMonth,
+            averageMonthlyPlannedIncomeCents = avgPlanInc,
+            averageMonthlyPlannedExpenseCents = avgPlanExp,
+            averageMonthlyPlannedNetCents = avgPlanNet,
+            activePlannedMonthsCount = avgPlanDivisor,
+            plannedAverageCriterionLabel = plannedCriterion
+        )
+    }
+
+    private fun roundedAverageCents(totalCents: Long, divisor: Int): Long {
+        if (divisor <= 0) return 0L
+        return (totalCents.toDouble() / divisor.toDouble()).roundToLong()
+    }
+
+    private fun computeYearComparison(
+        scopedOperational: List<TransactionEntity>,
+        periods: List<FinancialPeriodEntity>,
+        filter: AdvancedReportFilter,
+        nowMillis: Long
+    ): YearComparisonReport {
+        val selectedYear = yearOf(filter.period.referenceMillis)
+        val selectedMonth = monthOneBasedOf(filter.period.referenceMillis)
+        val nowYear = yearOf(nowMillis)
+        val nowMonth = monthOneBasedOf(nowMillis)
+        val periodsByKey = periods.associateBy { it.periodKey }
+
+        val yearA = filter.compareYearA ?: selectedYear
+        val yearB = filter.compareYearB ?: (yearA - 1)
+        val sameMonth = (filter.compareMonthNumber ?: selectedMonth).coerceIn(1, 12)
+        val sameMonthShort = FinancialRulesEngine.monthShortNamePt(sameMonth)
+
+        val availableYears = buildSet {
+            add(selectedYear)
+            add(nowYear)
+            add(nowYear - 1)
+            add(yearA)
+            add(yearB)
+            scopedOperational.forEach { add(yearOf(FinancialRulesEngine.effectiveDateMillis(it))) }
+            periods.mapNotNull { FinancialRulesEngine.parsePeriodKey(it.periodKey)?.first }.forEach { add(it) }
+        }.sortedDescending()
+
+        // DIV-07: reject identical years (yearA == yearB) instead of producing a misleading 0-diff comparison
+        if (yearA == yearB) {
+            return YearComparisonReport(
+                yearA = yearA,
+                yearB = yearB,
+                availableYears = availableYears,
+                isPartialComparison = false,
+                isYtdMode = false,
+                ytdCutoffMonth = null,
+                criterionLabel = "Selecione dois anos distintos para comparar (Ano A e Ano B não podem ser iguais: $yearA).",
+                sameMonthNumber = sameMonth,
+                sameMonthShortName = sameMonthShort,
+                regime = filter.regime,
+                isSameYearInvalid = true,
+                hasFutureYear = yearA > nowYear
+            )
+        }
+
+        val rowsA = buildYearMonthsRows(yearA, scopedOperational, periodsByKey)
+        val rowsB = buildYearMonthsRows(yearB, scopedOperational, periodsByKey)
+
+        val involvesFutureYear = (yearA > nowYear || yearB > nowYear)
+        val involvesCurrentOngoingYear = (yearA == nowYear || yearB == nowYear)
+        val isPartialYear = involvesCurrentOngoingYear && nowMonth < 12
+        val isYtdMode = involvesCurrentOngoingYear && filter.useYtdComparison
+        val ytdCutoffMonth = if (isYtdMode) nowMonth.coerceIn(1, 12) else null
+        val isPartialComparison = isPartialYear || involvesCurrentOngoingYear || involvesFutureYear
+
+        val filteredA = if (ytdCutoffMonth != null) rowsA.filter { it.monthOneBased <= ytdCutoffMonth } else rowsA
+        val filteredB = if (ytdCutoffMonth != null) rowsB.filter { it.monthOneBased <= ytdCutoffMonth } else rowsB
+
+        // Effective totals & diffs (strictly preserved)
+        val aEffInc = filteredA.sumOf { it.effectiveIncomeCents }
+        val bEffInc = filteredB.sumOf { it.effectiveIncomeCents }
+        val aEffExp = filteredA.sumOf { it.effectiveExpenseCents }
+        val bEffExp = filteredB.sumOf { it.effectiveExpenseCents }
+        val aEffNet = aEffInc - aEffExp
+        val bEffNet = bEffInc - bEffExp
+
+        // Planned totals & diffs (DIV-03: computed independently, never mixed with effective)
+        val aPlanInc = filteredA.sumOf { it.plannedIncomeCents }
+        val bPlanInc = filteredB.sumOf { it.plannedIncomeCents }
+        val aPlanExp = filteredA.sumOf { it.plannedExpenseCents }
+        val bPlanExp = filteredB.sumOf { it.plannedExpenseCents }
+        val aPlanNet = aPlanInc - aPlanExp
+        val bPlanNet = bPlanInc - bPlanExp
+
+        val sameRowA = rowsA.firstOrNull { it.monthOneBased == sameMonth }
+        val sameRowB = rowsB.firstOrNull { it.monthOneBased == sameMonth }
+        val smEffIncA = sameRowA?.effectiveIncomeCents ?: 0L
+        val smEffIncB = sameRowB?.effectiveIncomeCents ?: 0L
+        val smEffExpA = sameRowA?.effectiveExpenseCents ?: 0L
+        val smEffExpB = sameRowB?.effectiveExpenseCents ?: 0L
+        val smEffNetA = sameRowA?.effectiveNetCents ?: 0L
+        val smEffNetB = sameRowB?.effectiveNetCents ?: 0L
+
+        val smPlanIncA = sameRowA?.plannedIncomeCents ?: 0L
+        val smPlanIncB = sameRowB?.plannedIncomeCents ?: 0L
+        val smPlanExpA = sameRowA?.plannedExpenseCents ?: 0L
+        val smPlanExpB = sameRowB?.plannedExpenseCents ?: 0L
+        val smPlanNetA = sameRowA?.plannedNetCents ?: 0L
+        val smPlanNetB = sameRowB?.plannedNetCents ?: 0L
+
+        val futureYearsLabel = listOf(yearA, yearB).filter { it > nowYear }.distinct().joinToString("/")
+        val regimeLabel = filter.regime.labelPt
+
+        val criterion = when {
+            involvesFutureYear && isYtdMode && ytdCutoffMonth != null ->
+                "ANO FUTURO ($futureYearsLabel) + YTD (Jan–${FinancialRulesEngine.monthShortNamePt(ytdCutoffMonth)}): comparação parcial • Regime $regimeLabel."
+            involvesFutureYear && involvesCurrentOngoingYear ->
+                "ANO FUTURO ($futureYearsLabel) e ANO EM ANDAMENTO ($nowYear até ${FinancialRulesEngine.monthShortNamePt(nowMonth)}): comparação parcial sem corte YTD • Regime $regimeLabel."
+            involvesFutureYear ->
+                "ANO FUTURO ($futureYearsLabel): comparação parcial (ano futuro ainda não decorrido) entre $yearA e $yearB • Regime $regimeLabel."
+            isYtdMode && ytdCutoffMonth != null ->
+                "Comparação equivalente YTD (Jan–${FinancialRulesEngine.monthShortNamePt(ytdCutoffMonth)}) — ANO EM ANDAMENTO • Regime $regimeLabel."
+            involvesCurrentOngoingYear ->
+                "ANO EM ANDAMENTO ($nowYear até ${FinancialRulesEngine.monthShortNamePt(nowMonth)}): exibindo totais anuais completos (Jan–Dez) sem corte YTD • Regime $regimeLabel."
+            else ->
+                "Comparação anual completa (Jan–Dez) entre $yearA e $yearB • Regime $regimeLabel."
+        }
+
+        return YearComparisonReport(
+            yearA = yearA,
+            yearB = yearB,
+            availableYears = availableYears,
+            isPartialComparison = isPartialComparison,
+            isYtdMode = isYtdMode,
+            ytdCutoffMonth = ytdCutoffMonth,
+            criterionLabel = criterion,
+            yearAEffectiveIncomeCents = aEffInc,
+            yearBEffectiveIncomeCents = bEffInc,
+            incomeEffectiveDiffCents = aEffInc - bEffInc,
+            incomeEffectiveDiffPercent = percentDelta(aEffInc, bEffInc),
+            yearAEffectiveExpenseCents = aEffExp,
+            yearBEffectiveExpenseCents = bEffExp,
+            expenseEffectiveDiffCents = aEffExp - bEffExp,
+            expenseEffectiveDiffPercent = percentDelta(aEffExp, bEffExp),
+            yearAEffectiveNetCents = aEffNet,
+            yearBEffectiveNetCents = bEffNet,
+            netEffectiveDiffCents = aEffNet - bEffNet,
+            netEffectiveDiffPercent = percentDelta(aEffNet, bEffNet),
+            yearAPlannedIncomeCents = aPlanInc,
+            yearBPlannedIncomeCents = bPlanInc,
+            yearAPlannedExpenseCents = aPlanExp,
+            yearBPlannedExpenseCents = bPlanExp,
+            yearAPlannedNetCents = aPlanNet,
+            yearBPlannedNetCents = bPlanNet,
+            sameMonthNumber = sameMonth,
+            sameMonthShortName = sameMonthShort,
+            sameMonthYearA = sameRowA,
+            sameMonthYearB = sameRowB,
+            sameMonthIncomeDiffCents = smEffIncA - smEffIncB,
+            sameMonthIncomeDiffPercent = percentDelta(smEffIncA, smEffIncB),
+            sameMonthExpenseDiffCents = smEffExpA - smEffExpB,
+            sameMonthExpenseDiffPercent = percentDelta(smEffExpA, smEffExpB),
+            sameMonthNetDiffCents = smEffNetA - smEffNetB,
+            sameMonthNetDiffPercent = percentDelta(smEffNetA, smEffNetB),
+            regime = filter.regime,
+            isSameYearInvalid = false,
+            hasFutureYear = involvesFutureYear,
+            incomePlannedDiffCents = aPlanInc - bPlanInc,
+            incomePlannedDiffPercent = percentDelta(aPlanInc, bPlanInc),
+            expensePlannedDiffCents = aPlanExp - bPlanExp,
+            expensePlannedDiffPercent = percentDelta(aPlanExp, bPlanExp),
+            netPlannedDiffCents = aPlanNet - bPlanNet,
+            netPlannedDiffPercent = percentDelta(aPlanNet, bPlanNet),
+            sameMonthPlannedIncomeDiffCents = smPlanIncA - smPlanIncB,
+            sameMonthPlannedIncomeDiffPercent = percentDelta(smPlanIncA, smPlanIncB),
+            sameMonthPlannedExpenseDiffCents = smPlanExpA - smPlanExpB,
+            sameMonthPlannedExpenseDiffPercent = percentDelta(smPlanExpA, smPlanExpB),
+            sameMonthPlannedNetDiffCents = smPlanNetA - smPlanNetB,
+            sameMonthPlannedNetDiffPercent = percentDelta(smPlanNetA, smPlanNetB)
+        )
+    }
+
     private fun computeVehicleReconciliation(
+        allTransactions: List<TransactionEntity>,
         activeAll: List<TransactionEntity>,
         vehicleEvents: List<VehicleEventEntity>,
         reimbursements: List<ReimbursementEntity>,
         weeklyReimbursementCycles: List<WeeklyReimbursementCycle>,
+        vehicles: List<VehicleEntity>,
+        auditLogs: List<AuditLogEntity>,
         filter: AdvancedReportFilter,
         rangeStart: Long,
         rangeEnd: Long
@@ -957,19 +1329,74 @@ internal object AdvancedReportsCalculator {
             eventCount = periodEvents.size
         )
 
+        val vehiclesById = vehicles.associateBy { it.id }
+        fun formatVehicleLabel(vehicleId: String): String {
+            if (vehicleId.isBlank()) return "Sem veículo"
+            val v = vehiclesById[vehicleId]
+            return if (v != null) {
+                if (v.plate.isNotBlank()) "${v.name} (${v.plate})" else v.name
+            } else {
+                vehicleId
+            }
+        }
+
         val eventsById = vehicleEvents.associateBy { it.id }
-        val txById = activeAll.associateBy { it.id }
-        val txByReimbId = activeAll
+
+        // Track reimbursements that have any linked INCOME transaction (including CANCELLED)
+        // so cancelled-only reimbursements never fall back to stale r.amountReceivedCents.
+        val reimbIdsWithAnyIncomeTx: Set<String> = allTransactions
+            .asSequence()
             .filter { !it.reimbursementId.isNullOrBlank() && it.type == TransactionType.INCOME }
+            .map { it.reimbursementId!! }
+            .toSet()
+
+        // DIV-09: strictly aggregate ALL active INCOME transactions by reimbursementId (1:N invariant)
+        val allActiveIncomeByReimbId = activeAll
+            .filter { !it.reimbursementId.isNullOrBlank() && it.type == TransactionType.INCOME && it.effectiveAmountCents > 0L }
             .groupBy { it.reimbursementId!! }
+
+        // DIV-09 (ressalva): apply filter.source to active INCOME transactions when source filter is active
+        val scopedActiveIncomeByReimbId = if (filter.source == null) {
+            allActiveIncomeByReimbId
+        } else {
+            allActiveIncomeByReimbId
+                .mapValues { (_, txs) -> txs.filter { it.externalSource == filter.source } }
+                .filterValues { it.isNotEmpty() }
+        }
+
+        // DIV-10: recover immutable original REQUEST date from Room v3 audit_logs (never presume updatedAtMillis)
+        val originalRequestDateByReimbId: Map<String, Long> = auditLogs
+            .filter { it.entityType == "REIMBURSEMENT" && it.action == "REQUEST" }
+            .groupBy { it.entityId }
+            .mapValues { (_, logs) -> logs.minOf { it.timestampMillis } }
+
+        fun resolveReimbursementOrigin(r: ReimbursementEntity, ev: VehicleEventEntity?): ExternalSourceSystem =
+            ev?.externalSource ?: if (r.id.contains("_adx_")) ExternalSourceSystem.AUTOVEX_ADX else ExternalSourceSystem.MANUAL
+
+        fun resolvedGlobalReceivedCentsFor(r: ReimbursementEntity): Long {
+            val activeTxs = allActiveIncomeByReimbId[r.id].orEmpty()
+            return when {
+                activeTxs.isNotEmpty() -> activeTxs.sumOf { it.effectiveAmountCents }
+                r.id in reimbIdsWithAnyIncomeTx -> 0L
+                else -> r.amountReceivedCents
+            }
+        }
+
+        fun resolvedScopedReceivedCentsFor(r: ReimbursementEntity): Long {
+            val activeTxs = scopedActiveIncomeByReimbId[r.id].orEmpty()
+            return when {
+                activeTxs.isNotEmpty() -> activeTxs.sumOf { it.effectiveAmountCents }
+                filter.source != null -> 0L
+                r.id in reimbIdsWithAnyIncomeTx -> 0L
+                else -> r.amountReceivedCents
+            }
+        }
 
         val scopedReimbursements = reimbursements.filter { r ->
             val ev = eventsById[r.vehicleEventId]
             val competencyMillis = ev?.eventDateMillis ?: r.createdAtMillis
             val inPeriod = competencyMillis in rangeStart..rangeEnd
-            val matchesSource = filter.source == null ||
-                (ev?.externalSource == filter.source) ||
-                (ev == null && filter.source == ExternalSourceSystem.AUTOVEX_ADX && r.id.contains("_adx_"))
+            val matchesSource = filter.source == null || resolveReimbursementOrigin(r, ev) == filter.source
             inPeriod && matchesSource
         }
 
@@ -980,48 +1407,71 @@ internal object AdvancedReportsCalculator {
                 ev?.costType == VehicleCostType.TOLL ||
                 (r.distanceKm <= 0.0 && r.ratePerKmCents <= 0L)
             val kind = if (isToll) ReimbursementKind.TOLL else ReimbursementKind.KM
-            val linkedTx = r.linkedCashFlowTransactionId?.let { txById[it] }
-                ?: txByReimbId[r.id]?.firstOrNull { it.effectiveAmountCents > 0L }
-            val receiptDateMillis = if (r.amountReceivedCents > 0L) {
-                linkedTx?.settlementDateMillis ?: r.updatedAtMillis
+
+            val activeInstallments = scopedActiveIncomeByReimbId[r.id].orEmpty()
+            val resolvedReceivedCents = resolvedScopedReceivedCentsFor(r)
+            val resolvedStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                amountDueCents = r.amountDueCents,
+                amountRequestedCents = r.amountRequestedCents,
+                amountReceivedCents = resolvedReceivedCents
+            )
+            val latestInstallment = activeInstallments.maxByOrNull { it.settlementDateMillis ?: it.competencyDateMillis }
+            val receiptDateMillis = if (resolvedReceivedCents > 0L) {
+                latestInstallment?.settlementDateMillis ?: latestInstallment?.competencyDateMillis
             } else {
                 null
             }
-            val requestDateMillis = if (
-                r.status == ReimbursementStatus.REQUESTED ||
-                r.status == ReimbursementStatus.PARTIALLY_RECEIVED ||
-                (r.status == ReimbursementStatus.RECEIVED && r.amountRequestedCents > 0L)
-            ) {
-                r.updatedAtMillis
-            } else {
-                null
+
+            // DIV-10: never substitute updatedAtMillis for original request date
+            val auditRequestMillis = originalRequestDateByReimbId[r.id]
+            val requestDateMillis: Long?
+            val requestDateSourceNote: String
+            when {
+                resolvedStatus == ReimbursementStatus.PENDING_DUE -> {
+                    requestDateMillis = null
+                    requestDateSourceNote = "Não solicitado"
+                }
+                auditRequestMillis != null -> {
+                    requestDateMillis = auditRequestMillis
+                    requestDateSourceNote = "Registro original de solicitação (auditoria)"
+                }
+                else -> {
+                    requestDateMillis = null
+                    requestDateSourceNote = "Indisponível (sem registro original de solicitação)"
+                }
             }
+
             val expectedPayment = FinancialRulesEngine.resolveWeeklyCycleWindow(competencyMillis).third
-            val pending = (r.amountDueCents - r.amountReceivedCents).coerceAtLeast(0L)
+            val pending = (r.amountDueCents - resolvedReceivedCents).coerceAtLeast(0L)
+            val effectiveVehicleId = r.vehicleId.ifBlank { ev?.vehicleId.orEmpty() }
 
             ReimbursementReportRow(
                 id = r.id,
                 kind = kind,
                 description = r.description,
-                status = r.status,
+                status = resolvedStatus,
                 competencyDateMillis = competencyMillis,
                 requestDateMillis = requestDateMillis,
                 receiptDateMillis = receiptDateMillis,
                 expectedPaymentDateMillis = expectedPayment,
                 amountDueCents = r.amountDueCents,
                 amountRequestedCents = r.amountRequestedCents,
-                amountReceivedCents = r.amountReceivedCents,
+                amountReceivedCents = resolvedReceivedCents,
                 amountPendingCents = pending,
                 distanceKm = r.distanceKm,
                 ratePerKmCents = r.ratePerKmCents,
-                tollSource = ev?.tollSource
+                tollSource = ev?.tollSource,
+                vehicleId = effectiveVehicleId,
+                vehicleLabel = formatVehicleLabel(effectiveVehicleId),
+                requestDateSourceNote = requestDateSourceNote,
+                receiptInstallmentCount = activeInstallments.size
             )
         }.sortedByDescending { it.competencyDateMillis }
 
+        // DIV-09: exact accounting closure (pendingUnrequested + requested + partialPending == netPending)
         val totalDue = rows.sumOf { it.amountDueCents }
         val pendingUnrequested = rows.filter { it.status == ReimbursementStatus.PENDING_DUE }.sumOf { it.amountPendingCents }
-        val requested = rows.filter { it.status == ReimbursementStatus.REQUESTED }
-            .sumOf { (it.amountRequestedCents - it.amountReceivedCents).coerceAtLeast(0L) }
+        val requested = rows.filter { it.status == ReimbursementStatus.REQUESTED }.sumOf { it.amountPendingCents }
         val partialRows = rows.filter { it.status == ReimbursementStatus.PARTIALLY_RECEIVED }
         val partialDue = partialRows.sumOf { it.amountDueCents }
         val partialPaid = partialRows.sumOf { it.amountReceivedCents }
@@ -1039,14 +1489,46 @@ internal object AdvancedReportsCalculator {
             .filter { it.status == TransactionStatus.PLANNED || it.status == TransactionStatus.DUE || it.status == TransactionStatus.PARTIALLY_SETTLED }
             .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
 
-        val allOpenReimbPending = reimbursements.sumOf { (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L) }
+        val allOpenReimbPending = reimbursements.sumOf { r ->
+            (r.amountDueCents - resolvedGlobalReceivedCentsFor(r)).coerceAtLeast(0L)
+        }
 
-        val allCycles = if (weeklyReimbursementCycles.isNotEmpty() || reimbursements.isEmpty()) {
+        // Per-vehicle reconciliation summary (shared across UI and PDF)
+        val allVehicleIds = buildSet {
+            periodEvents.mapTo(this) { it.vehicleId }
+            rows.mapTo(this) { it.vehicleId }
+        }.filter { it.isNotBlank() }
+
+        val byVehicle = allVehicleIds.map { vId ->
+            val vEvents = periodEvents.filter { it.vehicleId == vId }
+            val vReimbs = rows.filter { it.vehicleId == vId }
+            VehiclePerVehicleSummary(
+                vehicleId = vId,
+                vehicleLabel = formatVehicleLabel(vId),
+                workCents = vEvents.filter { it.tripMode == TripMode.WORK }.sumOf { it.totalAmountCents },
+                personalCents = vEvents.filter { it.tripMode == TripMode.PERSONAL }.sumOf { it.totalAmountCents },
+                maintenanceCents = vEvents.filter { it.costType == VehicleCostType.MAINTENANCE }.sumOf { it.totalAmountCents },
+                totalDistanceKm = vEvents.sumOf { it.distanceKm },
+                reimbursementDueCents = vReimbs.sumOf { it.amountDueCents },
+                reimbursementReceivedCents = vReimbs.sumOf { it.amountReceivedCents },
+                reimbursementPendingCents = vReimbs.sumOf { it.amountPendingCents },
+                eventCount = vEvents.size
+            )
+        }.sortedByDescending { it.workCents + it.personalCents + it.reimbursementDueCents }
+
+        // DIV-09 (ressalva): recompute weekly cycles directly from scopedReimbursements and
+        // 1:N filtered active INCOME receipts (never reuse unfiltered summary cycles or r.amountReceivedCents).
+        val receivedOverridesByReimbId = rows.associate { it.id to it.amountReceivedCents }
+        val computedCycles = if (reimbursements.isEmpty() && weeklyReimbursementCycles.isNotEmpty() && filter.source == null) {
             weeklyReimbursementCycles
         } else {
-            FinancialRulesEngine.computeWeeklyReimbursementCycles(reimbursements, vehicleEvents)
+            FinancialRulesEngine.computeWeeklyReimbursementCycles(
+                reimbursements = scopedReimbursements,
+                vehicleEvents = vehicleEvents,
+                receivedCentsOverrides = receivedOverridesByReimbId
+            )
         }
-        val periodCycles = allCycles.filter { cycle ->
+        val periodCycles = computedCycles.filter { cycle ->
             cycle.weekStartMillis <= rangeEnd && cycle.weekEndMillis >= rangeStart
         }
 
@@ -1068,7 +1550,9 @@ internal object AdvancedReportsCalculator {
             allOpenReimbursementsPendingCents = allOpenReimbPending,
             totalAccountsReceivableCents = operationalReceivable + allOpenReimbPending,
             items = rows,
-            weeklyCycles = periodCycles.ifEmpty { allCycles }
+            weeklyCycles = periodCycles,
+            byVehicle = byVehicle,
+            groupingCriterionLabel = "Agrupamento: competência do evento (data da viagem ou ocorrência)"
         )
     }
 

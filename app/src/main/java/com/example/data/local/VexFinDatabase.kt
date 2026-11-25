@@ -68,7 +68,7 @@ class VexFinTypeConverters {
         AdxReceiptHistoryEntity::class,
         AdxAttachmentEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(VexFinTypeConverters::class)
@@ -85,7 +85,7 @@ abstract class VexFinDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "vexfin_independent.db"
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 3
 
         @Volatile
         private var instance: VexFinDatabase? = null
@@ -209,6 +209,18 @@ abstract class VexFinDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Additive non-destructive migration v2 -> v3:
+         * - Logical archive column on categories (`isArchived`)
+         * - Composite index on `audit_logs(entityType, entityId)` for per-transaction history
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `categories` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audit_logs_entityType_entityId` ON `audit_logs` (`entityType`, `entityId`)")
+            }
+        }
+
         fun getInstance(context: Context): VexFinDatabase {
             return instance ?: synchronized(this) {
                 instance ?: run {
@@ -223,7 +235,7 @@ abstract class VexFinDatabase : RoomDatabase() {
                         VexFinDatabase::class.java,
                         DATABASE_NAME
                     )
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .build()
                         .also { instance = it }
                 }
@@ -238,6 +250,7 @@ abstract class VexFinDatabase : RoomDatabase() {
             CategoryEntity("cat_inc_services", "Serviços & Honorários", TransactionType.INCOME, "receipt", 0xFF2EE59D),
             CategoryEntity("cat_inc_invest", "Rendimentos", TransactionType.INCOME, "trending_up", 0xFF38BDF8),
             CategoryEntity("cat_inc_reimb", "Reembolso Deslocamento", TransactionType.INCOME, "directions_car", 0xFF10B981, isVehicleCategory = true),
+            CategoryEntity("cat_inc_other", "Outro", TransactionType.INCOME, "more_horiz", 0xFF94A3B8),
             CategoryEntity("cat_exp_housing", "Moradia & Contas", TransactionType.EXPENSE, "home", 0xFFFF4557),
             CategoryEntity("cat_exp_food", "Alimentação", TransactionType.EXPENSE, "restaurant", 0xFFFF6B6B),
             CategoryEntity("cat_exp_fuel", "Abastecimento", TransactionType.EXPENSE, "local_gas_station", 0xFFF59E0B, isVehicleCategory = true),
@@ -246,6 +259,7 @@ abstract class VexFinDatabase : RoomDatabase() {
             CategoryEntity("cat_exp_vehicle_op", "Operacional Veículo", TransactionType.EXPENSE, "directions_car", 0xFFEC4899, isVehicleCategory = true),
             CategoryEntity("cat_exp_health", "Saúde & Bem-estar", TransactionType.EXPENSE, "favorite", 0xFF38BDF8),
             CategoryEntity("cat_exp_tech", "Tecnologia & Assinaturas", TransactionType.EXPENSE, "devices", 0xFFA78BFA),
+            CategoryEntity("cat_exp_other", "Outro", TransactionType.EXPENSE, "more_horiz", 0xFF94A3B8),
             CategoryEntity("cat_trf_internal", "Transferência Interna", TransactionType.TRANSFER, "swap_horiz", 0xFF94A3B8)
         )
     }

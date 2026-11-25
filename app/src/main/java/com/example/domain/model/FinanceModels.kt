@@ -255,6 +255,118 @@ data class FinancialHealthAnalysis(
     val creditUtilizationPercent: Float = 0f
 )
 
+data class MonthlyControlSnapshot(
+    val year: Int = 2026,
+    val monthOneBased: Int = 1,
+    val periodKey: String = "2026-01",
+    val periodLabel: String = "Jan/26",
+    val periodStatus: PeriodStatus = PeriodStatus.OPEN,
+    val isCurrentOngoingMonth: Boolean = false,
+    val elapsedDaysInMonth: Int = 30,
+    val totalDaysInMonth: Int = 30,
+    // Receitas no mês
+    val incomeEffectiveCents: Long = 0L,
+    val incomePlannedCents: Long = 0L,
+    val incomePartiallySettledEffectiveCents: Long = 0L,
+    val incomePendingCents: Long = 0L,
+    val reimbursementInflowsInMonthCents: Long = 0L,
+    // Despesas no mês
+    val expenseEffectiveCents: Long = 0L,
+    val expensePlannedCents: Long = 0L,
+    val expensePartiallySettledEffectiveCents: Long = 0L,
+    val expenseOverduePendingCents: Long = 0L,
+    val expensePendingCents: Long = 0L,
+    // Resultado do mês
+    val netEffectiveCents: Long = 0L,
+    val netProjectedCents: Long = 0L,
+    // Pendências do mês
+    val receivableInMonthCents: Long = 0L,
+    val payableInMonthCents: Long = 0L,
+    val pendingReimbursementsInMonthCents: Long = 0L,
+    val openItemsCount: Int = 0,
+    val cancelledItemsCount: Int = 0
+) {
+    val hasPendingItems: Boolean
+        get() = openItemsCount > 0 || receivableInMonthCents > 0L || payableInMonthCents > 0L || pendingReimbursementsInMonthCents > 0L
+}
+
+data class GeneralAccumulatedSummary(
+    // A. Acumulado Operacional Histórico (invariante ao mês selecionado)
+    val accumulatedEffectiveIncomeCents: Long = 0L,
+    val accumulatedEffectiveExpenseCents: Long = 0L,
+    val accumulatedOperationalNetCents: Long = 0L,
+    // B. Saldo Atual Consolidado & Globais
+    val consolidatedBalanceCents: Long = 0L,
+    val globalOperationalReceivableCents: Long = 0L,
+    val globalPendingReimbursementsCents: Long = 0L,
+    val globalAccountsReceivableCents: Long = 0L,
+    val globalAccountsPayableCents: Long = 0L
+)
+
+data class MonthOverMonthComparison(
+    val currentPeriodKey: String = "",
+    val currentPeriodLabel: String = "",
+    val previousPeriodKey: String = "",
+    val previousPeriodLabel: String = "",
+    val currentIncomeEffectiveCents: Long = 0L,
+    val previousIncomeEffectiveCents: Long = 0L,
+    val incomeDiffCents: Long = 0L,
+    val incomeDiffPercent: Float? = null,
+    val currentExpenseEffectiveCents: Long = 0L,
+    val previousExpenseEffectiveCents: Long = 0L,
+    val expenseDiffCents: Long = 0L,
+    val expenseDiffPercent: Float? = null,
+    val currentNetEffectiveCents: Long = 0L,
+    val previousNetEffectiveCents: Long = 0L,
+    val netDiffCents: Long = 0L,
+    val netDiffPercent: Float? = null,
+    val isPartialCurrentMonth: Boolean = false,
+    val partialNotice: String? = null,
+    val elapsedDaysCurrent: Int = 0,
+    val totalDaysCurrent: Int = 0,
+    val totalDaysPrevious: Int = 0,
+    // Comparativo proporcional por dias equivalentes (MTD) quando mês atual está em andamento
+    val mtdDaysCompared: Int = 0,
+    val mtdCurrentIncomeCents: Long = 0L,
+    val mtdPreviousIncomeCents: Long = 0L,
+    val mtdIncomeDiffPercent: Float? = null,
+    val mtdCurrentExpenseCents: Long = 0L,
+    val mtdPreviousExpenseCents: Long = 0L,
+    val mtdExpenseDiffPercent: Float? = null,
+    val mtdCurrentNetCents: Long = 0L,
+    val mtdPreviousNetCents: Long = 0L,
+    val mtdNetDiffPercent: Float? = null
+)
+
+data class PeriodClosingSnapshot(
+    val periodKey: String,
+    val previousStatus: PeriodStatus,
+    val newStatus: PeriodStatus,
+    val snapshotTimestampMillis: Long,
+    val effectiveIncomeCents: Long,
+    val plannedIncomeCents: Long,
+    val effectiveExpenseCents: Long,
+    val plannedExpenseCents: Long,
+    val netEffectiveCents: Long,
+    val netProjectedCents: Long,
+    val payableInMonthCents: Long,
+    val receivableInMonthCents: Long,
+    val pendingReimbursementsInMonthCents: Long,
+    val openItemsCount: Int,
+    val cancelledItemsCount: Int,
+    val note: String = ""
+)
+
+data class PeriodDivergenceReport(
+    val periodKey: String,
+    val hasDivergence: Boolean = false,
+    val snapshotTimestampMillis: Long = 0L,
+    val divergenceMessages: List<String> = emptyList(),
+    val incomeDeltaCents: Long = 0L,
+    val expenseDeltaCents: Long = 0L,
+    val netDeltaCents: Long = 0L
+)
+
 object CurrencyFormatter {
     private val ptBrLocale = Locale("pt", "BR")
 

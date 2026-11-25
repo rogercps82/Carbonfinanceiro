@@ -123,6 +123,10 @@ class AdxReceiverV1Test {
         override suspend fun getById(id: String): TransactionEntity? = items[id]
         override suspend fun getByExternalRecordId(externalId: String): TransactionEntity? =
             items.values.firstOrNull { it.externalRecordId == externalId }
+        override suspend fun getByReimbursementId(reimbursementId: String): List<TransactionEntity> =
+            items.values.filter { it.reimbursementId == reimbursementId }.sortedBy { it.competencyDateMillis }
+        override suspend fun countByCategoryId(categoryId: String): Int =
+            items.values.count { it.categoryId == categoryId }
         override suspend fun upsert(transaction: TransactionEntity) {
             if (failOnExternalRecordId != null && transaction.externalRecordId == failOnExternalRecordId) {
                 throw IllegalStateException("Simulated storage fault for ${transaction.externalRecordId}")
@@ -143,6 +147,9 @@ class AdxReceiverV1Test {
         override suspend fun upsertVehicle(vehicle: VehicleEntity) { vehicles[vehicle.id] = vehicle }
         override fun observeVehicleEvents(): Flow<List<VehicleEventEntity>> = MutableStateFlow(events.values.toList())
         override suspend fun getVehicleEventsOnce(): List<VehicleEventEntity> = events.values.toList()
+        override suspend fun getEventById(id: String): VehicleEventEntity? = events[id]
+        override suspend fun findByLinkedTransactionId(transactionId: String): VehicleEventEntity? =
+            events.values.firstOrNull { it.linkedTransactionId == transactionId }
         override suspend fun upsertEvent(event: VehicleEventEntity) { events[event.id] = event }
         override suspend fun deleteDemoVehicleEvents() { events.values.removeIf { it.isDemoData } }
         override suspend fun deleteDemoVehicles() { vehicles.values.removeIf { it.isDemoData } }
@@ -151,7 +158,10 @@ class AdxReceiverV1Test {
     private class FakeReimbursementDao : ReimbursementDao {
         val items = linkedMapOf<String, ReimbursementEntity>()
         override fun observeAll(): Flow<List<ReimbursementEntity>> = MutableStateFlow(items.values.toList())
+        override suspend fun getAllOnce(): List<ReimbursementEntity> = items.values.toList()
         override suspend fun getById(id: String): ReimbursementEntity? = items[id]
+        override suspend fun findByLinkedTransactionId(transactionId: String): ReimbursementEntity? =
+            items.values.firstOrNull { it.linkedCashFlowTransactionId == transactionId }
         override suspend fun upsert(reimbursement: ReimbursementEntity) { items[reimbursement.id] = reimbursement }
         override suspend fun deleteDemoReimbursements() { items.values.removeIf { it.isDemoData } }
     }
@@ -166,6 +176,10 @@ class AdxReceiverV1Test {
     private class FakeAuditLogDao : AuditLogDao {
         val logs = mutableListOf<AuditLogEntity>()
         override fun observeRecentLogs(): Flow<List<AuditLogEntity>> = MutableStateFlow(logs)
+        override fun observeLogsForEntity(entityType: String, entityId: String): Flow<List<AuditLogEntity>> =
+            MutableStateFlow(logs.filter { it.entityType == entityType && it.entityId == entityId }.sortedBy { it.timestampMillis })
+        override suspend fun getLogsForEntityOnce(entityType: String, entityId: String): List<AuditLogEntity> =
+            logs.filter { it.entityType == entityType && it.entityId == entityId }.sortedBy { it.timestampMillis }
         override suspend fun insert(log: AuditLogEntity) { logs.add(log) }
     }
 
@@ -201,6 +215,10 @@ class AdxReceiverV1Test {
         override fun observeConflicts(): Flow<List<AdxConflictEntity>> = MutableStateFlow(conflicts.values.toList())
         override suspend fun getConflictsForPackage(packageId: String): List<AdxConflictEntity> =
             conflicts.values.filter { it.packageId == packageId }
+        override suspend fun getUnresolvedConflictsForSyncUuid(syncUuid: String): List<AdxConflictEntity> =
+            conflicts.values.filter { it.syncUuid == syncUuid && it.resolutionStatus != "RESOLVED" }
+        override suspend fun getAllUnresolvedConflictsOnce(): List<AdxConflictEntity> =
+            conflicts.values.filter { it.resolutionStatus != "RESOLVED" }.sortedByDescending { it.createdAtMillis }
         override suspend fun upsertConflict(conflict: AdxConflictEntity) { conflicts[conflict.id] = conflict }
 
         override fun observeReceipts(): Flow<List<AdxReceiptHistoryEntity>> = MutableStateFlow(receipts.values.toList())
@@ -2022,8 +2040,9 @@ class AdxReceiverV1Test {
         assertEquals(TransactionType.INCOME, txPartial.type)
         assertEquals("cat_inc_reimb", txPartial.categoryId)
         assertEquals(4000L, txPartial.effectiveAmountCents)
-        assertEquals(10000L, txPartial.plannedAmountCents)
-        assertEquals(TransactionStatus.PARTIALLY_SETTLED, txPartial.status)
+        assertEquals(4000L, txPartial.plannedAmountCents)
+        assertEquals(TransactionStatus.SETTLED, txPartial.status)
+        assertEquals(reimbInit.id, txPartial.reimbursementId)
 
         // Step 3: Incremental package with second payment completing settlement (6000c)
         val fullPkg = buildAdxPackageBytes(
@@ -2048,12 +2067,14 @@ class AdxReceiverV1Test {
         assertEquals(10000L, reimbFull.amountReceivedCents)
         assertEquals(10000L, reimbFull.amountDueCents)
 
-        // Verify single linked transaction was updated, NOT duplicated
-        assertEquals(1, h.txDao.items.size)
-        val txFull = h.txDao.items[reimbFull.linkedCashFlowTransactionId!!]!!
-        assertEquals(txPartial.id, txFull.id)
-        assertEquals(10000L, txFull.effectiveAmountCents)
-        assertEquals(TransactionStatus.SETTLED, txFull.status)
+        // Verify each partial payment is preserved as its own individual receipt transaction (4000c + 6000c = 10000c)
+        assertEquals(2, h.txDao.items.size)
+        val tx1Preserved = h.txDao.items[txPartial.id]!!
+        val tx2Full = h.txDao.items[reimbFull.linkedCashFlowTransactionId!!]!!
+        assertEquals(4000L, tx1Preserved.effectiveAmountCents)
+        assertEquals(6000L, tx2Full.effectiveAmountCents)
+        assertEquals(10000L, h.txDao.items.values.sumOf { it.effectiveAmountCents })
+        assertEquals(TransactionStatus.SETTLED, tx2Full.status)
     }
 
     // ============================================================================================
@@ -2604,8 +2625,8 @@ class AdxReceiverV1Test {
         assertEquals(9200L, h.reimbDao.items[kmId]!!.amountReceivedCents)
         assertEquals(ReimbursementStatus.RECEIVED, h.reimbDao.items[tollId]!!.status)
         assertEquals(3000L, h.reimbDao.items[tollId]!!.amountReceivedCents)
-        val incomeTxsStep4 = h.txDao.items.values.filter { it.type == TransactionType.INCOME }
-        assertEquals(2, incomeTxsStep4.size)
+        val incomeTxsStep4 = h.txDao.items.values.filter { it.type == TransactionType.INCOME && it.status != TransactionStatus.CANCELLED }
+        assertEquals(3, incomeTxsStep4.size)
         assertEquals(12200L, incomeTxsStep4.sumOf { it.effectiveAmountCents })
 
         // Step 5: Closed period protection blocks mutation in closed month
@@ -2629,7 +2650,7 @@ class AdxReceiverV1Test {
         assertEquals(AdxReceiptStatusV1.CONFLICT_PENDING, r5.overallStatus)
         assertEquals(1, r5.conflictCount)
         assertEquals(2, h.reimbDao.items.size)
-        assertEquals(2, h.txDao.items.values.count { it.type == TransactionType.INCOME })
+        assertEquals(3, h.txDao.items.values.count { it.type == TransactionType.INCOME && it.status != TransactionStatus.CANCELLED })
     }
 
     // ============================================================================================
@@ -2985,8 +3006,8 @@ class AdxReceiverV1Test {
         assertEquals(40000L, h.reimbDao.items[kmId]!!.amountReceivedCents)
         assertEquals(ReimbursementStatus.RECEIVED, h.reimbDao.items[tollId]!!.status)
         assertEquals(12000L, h.reimbDao.items[tollId]!!.amountReceivedCents)
-        val incomeTxs = h.txDao.items.values.filter { it.type == TransactionType.INCOME }
-        assertEquals(2, incomeTxs.size)
+        val incomeTxs = h.txDao.items.values.filter { it.type == TransactionType.INCOME && it.status != TransactionStatus.CANCELLED }
+        assertEquals(4, incomeTxs.size)
         assertEquals(52000L, incomeTxs.sumOf { it.effectiveAmountCents })
 
         // (E) Payment carrying closed period received_at_millis -> blocked as CONFLICT

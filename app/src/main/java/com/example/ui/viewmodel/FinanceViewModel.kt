@@ -18,9 +18,15 @@ import com.example.data.repository.OperationResult
 import com.example.domain.model.AccountType
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.AdvancedReportFilter
+import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.DashboardSummary
 import com.example.domain.model.FinancialHealthAnalysis
 import com.example.domain.model.FinancialPeriodFilter
+import com.example.domain.model.GeneralAccumulatedSummary
+import com.example.domain.model.MonthOverMonthComparison
+import com.example.domain.model.MonthlyControlSnapshot
+import com.example.domain.model.PeriodClosingSnapshot
+import com.example.domain.model.PeriodDivergenceReport
 import com.example.domain.model.PeriodFilterType
 import com.example.domain.model.PeriodStatus
 import com.example.domain.model.RecurrenceFrequency
@@ -37,11 +43,16 @@ import com.example.integration.adx.AdxReceipt
 import com.example.integration.adx.AdxReceiptV1
 import com.example.integration.adx.AndroidKeystoreAdxTrustStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,7 +101,13 @@ data class FinanceUiState(
     val adxConflicts: List<AdxConflictEntity> = emptyList(),
     val lastAdxDiagnosticReceipt: AdxReceipt? = null,
     val feedbackMessage: String? = null,
-    val pendingConflict: PendingPeriodConflict? = null
+    val pendingConflict: PendingPeriodConflict? = null,
+    val monthlySnapshot: MonthlyControlSnapshot = MonthlyControlSnapshot(),
+    val generalAccumulated: GeneralAccumulatedSummary = GeneralAccumulatedSummary(),
+    val momComparison: MonthOverMonthComparison = MonthOverMonthComparison(),
+    val selectedPeriodClosingSnapshot: PeriodClosingSnapshot? = null,
+    val selectedPeriodDivergence: PeriodDivergenceReport? = null,
+    val selectedPeriodAuditLogs: List<AuditLogEntity> = emptyList()
 )
 
 class FinanceViewModel(application: Application) : AndroidViewModel(application) {
@@ -136,14 +153,30 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         MetaBundle(vehicles, periods, auditLogs, adxLogs, pkgHistory)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val selectedPeriodLogsFlow = _periodFilter
+        .map { CurrencyFormatter.formatMonthKey(it.referenceMillis) }
+        .distinctUntilChanged()
+        .flatMapLatest { periodKey ->
+            repository.observePeriodAuditLogs(periodKey)
+        }
+
     private val uiControlsFlow = combine(
         _periodFilter,
         _reportFilter,
         _feedback,
         _pendingConflict,
-        _lastAdxReceipt
-    ) { filter, reportFilter, feedback, conflict, receipt ->
-        ControlBundle(filter, reportFilter.copy(period = filter), feedback, conflict, receipt)
+        _lastAdxReceipt,
+        selectedPeriodLogsFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val filter = values[0] as FinancialPeriodFilter
+        val reportFilter = values[1] as AdvancedReportFilter
+        val feedback = values[2] as String?
+        val conflict = values[3] as PendingPeriodConflict?
+        val receipt = values[4] as AdxReceipt?
+        val periodLogs = values[5] as List<AuditLogEntity>
+        ControlBundle(filter, reportFilter.copy(period = filter), feedback, conflict, receipt, periodLogs)
     }
 
     val uiState: StateFlow<FinanceUiState> = combine(
@@ -166,7 +199,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             filter = controls.reportFilter,
             vehicleEvents = core.vehicleEvents,
             reimbursements = core.reimbursements,
-            weeklyReimbursementCycles = summary.weeklyReimbursementCycles
+            periods = meta.periods,
+            vehicles = meta.vehicles,
+            auditLogs = meta.auditLogs
         )
         val analysis = FinancialRulesEngine.computeFinancialHealthAnalysis(
             summary = summary,
@@ -177,6 +212,38 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val balances = core.accounts.associate { acc ->
             acc.id to FinancialRulesEngine.computeAccountBalanceCents(acc, core.transactions)
         }
+        val refCal = Calendar.getInstance().apply { timeInMillis = controls.filter.referenceMillis }
+        val selYear = refCal.get(Calendar.YEAR)
+        val selMonth = refCal.get(Calendar.MONTH) + 1
+        val monthlySnapshot = FinancialRulesEngine.computeMonthlyControlSnapshot(
+            transactions = core.transactions,
+            vehicleEvents = core.vehicleEvents,
+            reimbursements = core.reimbursements,
+            periods = meta.periods,
+            year = selYear,
+            monthOneBased = selMonth
+        )
+        val generalAccumulated = FinancialRulesEngine.computeGeneralAccumulatedSummary(
+            accounts = core.accounts,
+            transactions = core.transactions,
+            reimbursements = core.reimbursements
+        )
+        val momComparison = FinancialRulesEngine.computeMonthOverMonthComparison(
+            transactions = core.transactions,
+            vehicleEvents = core.vehicleEvents,
+            reimbursements = core.reimbursements,
+            periods = meta.periods,
+            year = selYear,
+            monthOneBased = selMonth
+        )
+        val latestClosingSnapshot = FinancialRulesEngine.extractLatestClosingSnapshot(
+            periodKey = monthlySnapshot.periodKey,
+            periodAuditLogs = controls.periodLogs
+        )
+        val periodDivergence = FinancialRulesEngine.computePeriodDivergence(
+            currentSnapshot = monthlySnapshot,
+            latestSnapshot = latestClosingSnapshot
+        )
         FinanceUiState(
             periodFilter = controls.filter,
             reportFilter = controls.reportFilter,
@@ -196,7 +263,13 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             adxPackageHistory = meta.pkgHistory,
             lastAdxDiagnosticReceipt = controls.receipt,
             feedbackMessage = controls.feedback,
-            pendingConflict = controls.conflict
+            pendingConflict = controls.conflict,
+            monthlySnapshot = monthlySnapshot,
+            generalAccumulated = generalAccumulated,
+            momComparison = momComparison,
+            selectedPeriodClosingSnapshot = latestClosingSnapshot,
+            selectedPeriodDivergence = periodDivergence,
+            selectedPeriodAuditLogs = controls.periodLogs
         )
     }.stateIn(
         scope = viewModelScope,
@@ -212,6 +285,19 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectPeriodFilter(type: PeriodFilterType) {
         val updated = _periodFilter.value.copy(type = type)
+        _periodFilter.value = updated
+        _reportFilter.value = _reportFilter.value.copy(period = updated)
+    }
+
+    /**
+     * Direct month & year competence selector synchronized across Dashboard, Transactions, Reports, and Closing.
+     */
+    fun selectMonthYear(year: Int, monthOneBased: Int) {
+        val targetMillis = FinancialRulesEngine.referenceMillisForMonth(year, monthOneBased)
+        val updated = _periodFilter.value.copy(
+            type = PeriodFilterType.MONTHLY,
+            referenceMillis = targetMillis
+        )
         _periodFilter.value = updated
         _reportFilter.value = _reportFilter.value.copy(period = updated)
     }
@@ -365,6 +451,155 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateTransaction(
+        transactionId: String,
+        title: String,
+        notes: String,
+        type: TransactionType,
+        status: TransactionStatus,
+        plannedAmountCents: Long,
+        effectiveAmountCents: Long,
+        competencyDateMillis: Long,
+        settlementDateMillis: Long? = null,
+        categoryId: String,
+        accountId: String,
+        recurrence: RecurrenceFrequency,
+        manualPeriodOverride: Boolean = false,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.updateTransaction(
+                transactionId = transactionId,
+                title = title,
+                notes = notes,
+                type = type,
+                status = status,
+                plannedAmountCents = plannedAmountCents,
+                effectiveAmountCents = effectiveAmountCents,
+                competencyDateMillis = competencyDateMillis,
+                settlementDateMillis = settlementDateMillis,
+                categoryId = categoryId,
+                accountId = accountId,
+                recurrence = recurrence,
+                manualPeriodOverride = manualPeriodOverride
+            )
+            when (res) {
+                is OperationResult.PeriodConflict -> {
+                    _pendingConflict.value = PendingPeriodConflict(
+                        periodKey = res.periodKey,
+                        periodStatus = res.periodStatus,
+                        reason = res.reason,
+                        onApproveOverride = {
+                            _pendingConflict.value = null
+                            updateTransaction(
+                                transactionId = transactionId,
+                                title = title,
+                                notes = notes,
+                                type = type,
+                                status = status,
+                                plannedAmountCents = plannedAmountCents,
+                                effectiveAmountCents = effectiveAmountCents,
+                                competencyDateMillis = competencyDateMillis,
+                                settlementDateMillis = settlementDateMillis,
+                                categoryId = categoryId,
+                                accountId = accountId,
+                                recurrence = recurrence,
+                                manualPeriodOverride = true,
+                                onSuccess = onSuccess
+                            )
+                        }
+                    )
+                }
+                is OperationResult.Success -> {
+                    handleResult(res)
+                    onSuccess()
+                }
+                is OperationResult.Error -> handleResult(res)
+            }
+        }
+    }
+
+    fun cancelTransaction(
+        transactionId: String,
+        reason: String = "",
+        manualPeriodOverride: Boolean = false,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.cancelTransaction(
+                transactionId = transactionId,
+                reason = reason,
+                manualPeriodOverride = manualPeriodOverride
+            )
+            when (res) {
+                is OperationResult.PeriodConflict -> {
+                    _pendingConflict.value = PendingPeriodConflict(
+                        periodKey = res.periodKey,
+                        periodStatus = res.periodStatus,
+                        reason = res.reason,
+                        onApproveOverride = {
+                            _pendingConflict.value = null
+                            cancelTransaction(
+                                transactionId = transactionId,
+                                reason = reason,
+                                manualPeriodOverride = true,
+                                onSuccess = onSuccess
+                            )
+                        }
+                    )
+                }
+                is OperationResult.Success -> {
+                    handleResult(res)
+                    onSuccess()
+                }
+                is OperationResult.Error -> handleResult(res)
+            }
+        }
+    }
+
+    fun observeTransactionHistory(transactionId: String): Flow<List<AuditLogEntity>> =
+        repository.observeTransactionAuditLogs(transactionId)
+
+    fun createCategory(
+        name: String,
+        type: TransactionType,
+        iconKey: String,
+        colorHex: Long,
+        onResult: (OperationResult<CategoryEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.createCategory(name, type, iconKey, colorHex)
+            handleResult(res)
+            onResult(res)
+        }
+    }
+
+    fun renameCategory(
+        categoryId: String,
+        newName: String,
+        iconKey: String? = null,
+        colorHex: Long? = null,
+        onResult: (OperationResult<CategoryEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.renameCategory(categoryId, newName, iconKey, colorHex)
+            handleResult(res)
+            onResult(res)
+        }
+    }
+
+    fun setCategoryArchived(categoryId: String, archived: Boolean) {
+        viewModelScope.launch {
+            handleResult(repository.setCategoryArchived(categoryId, archived))
+        }
+    }
+
+    fun deleteCustomCategoryIfUnused(categoryId: String) {
+        viewModelScope.launch {
+            handleResult(repository.deleteCustomCategoryIfUnused(categoryId))
+        }
+    }
+
     fun settleTransaction(transactionId: String, amountCents: Long, manualPeriodOverride: Boolean = false) {
         viewModelScope.launch {
             val res = repository.settleTransaction(transactionId, amountCents, manualPeriodOverride)
@@ -384,9 +619,34 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun transferBetweenAccounts(fromId: String, toId: String, amountCents: Long, description: String) {
+    fun transferBetweenAccounts(
+        fromId: String,
+        toId: String,
+        amountCents: Long,
+        description: String,
+        manualPeriodOverride: Boolean = false
+    ) {
         viewModelScope.launch {
-            handleResult(repository.createTransfer(fromId, toId, amountCents, description))
+            val res = repository.createTransfer(
+                fromAccountId = fromId,
+                toAccountId = toId,
+                amountCents = amountCents,
+                description = description,
+                manualPeriodOverride = manualPeriodOverride
+            )
+            if (res is OperationResult.PeriodConflict) {
+                _pendingConflict.value = PendingPeriodConflict(
+                    periodKey = res.periodKey,
+                    periodStatus = res.periodStatus,
+                    reason = res.reason,
+                    onApproveOverride = {
+                        _pendingConflict.value = null
+                        transferBetweenAccounts(fromId, toId, amountCents, description, manualPeriodOverride = true)
+                    }
+                )
+            } else {
+                handleResult(res)
+            }
         }
     }
 
@@ -405,40 +665,138 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         distanceKm: Double,
         liters: Double,
         tollSource: String?,
-        accountId: String?
+        accountId: String?,
+        manualPeriodOverride: Boolean = false
     ) {
         viewModelScope.launch {
-            handleResult(
-                repository.registerVehicleEvent(
-                    vehicleId = vehicleId,
-                    costType = costType,
-                    tripMode = tripMode,
-                    description = description,
-                    amountCents = amountCents,
-                    distanceKm = distanceKm,
-                    liters = liters,
-                    tollSource = tollSource,
-                    accountId = accountId
-                )
+            val res = repository.registerVehicleEvent(
+                vehicleId = vehicleId,
+                costType = costType,
+                tripMode = tripMode,
+                description = description,
+                amountCents = amountCents,
+                distanceKm = distanceKm,
+                liters = liters,
+                tollSource = tollSource,
+                accountId = accountId,
+                manualPeriodOverride = manualPeriodOverride
             )
+            if (res is OperationResult.PeriodConflict) {
+                _pendingConflict.value = PendingPeriodConflict(
+                    periodKey = res.periodKey,
+                    periodStatus = res.periodStatus,
+                    reason = res.reason,
+                    onApproveOverride = {
+                        _pendingConflict.value = null
+                        addVehicleEvent(
+                            vehicleId = vehicleId,
+                            costType = costType,
+                            tripMode = tripMode,
+                            description = description,
+                            amountCents = amountCents,
+                            distanceKm = distanceKm,
+                            liters = liters,
+                            tollSource = tollSource,
+                            accountId = accountId,
+                            manualPeriodOverride = true
+                        )
+                    }
+                )
+            } else {
+                handleResult(res)
+            }
         }
     }
 
-    fun requestReimbursement(id: String) {
+    fun requestReimbursement(id: String, manualPeriodOverride: Boolean = false) {
         viewModelScope.launch {
-            handleResult(repository.requestReimbursement(id))
+            val res = repository.requestReimbursement(id, manualPeriodOverride = manualPeriodOverride)
+            if (res is OperationResult.PeriodConflict) {
+                _pendingConflict.value = PendingPeriodConflict(
+                    periodKey = res.periodKey,
+                    periodStatus = res.periodStatus,
+                    reason = res.reason,
+                    onApproveOverride = {
+                        _pendingConflict.value = null
+                        requestReimbursement(id, manualPeriodOverride = true)
+                    }
+                )
+            } else {
+                handleResult(res)
+            }
         }
     }
 
-    fun receiveReimbursement(id: String, amountCents: Long, targetAccountId: String) {
+    fun receiveReimbursement(
+        id: String,
+        amountCents: Long,
+        targetAccountId: String,
+        manualPeriodOverride: Boolean = false
+    ) {
         viewModelScope.launch {
-            handleResult(repository.receiveReimbursement(id, amountCents, targetAccountId))
+            val res = repository.receiveReimbursement(
+                reimbursementId = id,
+                receivedAmountCents = amountCents,
+                targetAccountId = targetAccountId,
+                manualPeriodOverride = manualPeriodOverride
+            )
+            if (res is OperationResult.PeriodConflict) {
+                _pendingConflict.value = PendingPeriodConflict(
+                    periodKey = res.periodKey,
+                    periodStatus = res.periodStatus,
+                    reason = res.reason,
+                    onApproveOverride = {
+                        _pendingConflict.value = null
+                        receiveReimbursement(id, amountCents, targetAccountId, manualPeriodOverride = true)
+                    }
+                )
+            } else {
+                handleResult(res)
+            }
         }
     }
+
+    fun observePeriodAuditLogs(periodKey: String): Flow<List<AuditLogEntity>> =
+        repository.observePeriodAuditLogs(periodKey)
 
     fun updatePeriodStatus(periodKey: String, status: PeriodStatus) {
         viewModelScope.launch {
             handleResult(repository.updatePeriodStatus(periodKey, status))
+        }
+    }
+
+    fun closeOrReconcilePeriod(periodKey: String, targetStatus: PeriodStatus, note: String = "") {
+        viewModelScope.launch {
+            handleResult(repository.closeOrReconcilePeriod(periodKey, targetStatus, note))
+        }
+    }
+
+    fun reopenPeriod(periodKey: String, reason: String) {
+        viewModelScope.launch {
+            handleResult(repository.reopenPeriod(periodKey, reason))
+        }
+    }
+
+    fun updateYearComparison(
+        yearA: Int? = _reportFilter.value.compareYearA,
+        yearB: Int? = _reportFilter.value.compareYearB,
+        sameMonthNumber: Int? = _reportFilter.value.compareMonthNumber,
+        useYtdComparison: Boolean = _reportFilter.value.useYtdComparison
+    ) {
+        val currentState = uiState.value.advancedReport.yearComparison
+        val resolvedA = yearA ?: currentState.yearA
+        val resolvedB = yearB ?: currentState.yearB
+        if (resolvedA == resolvedB) {
+            _feedback.value = "Selecione dois anos distintos para comparar (Ano A e Ano B não podem ser iguais: $resolvedA)."
+            return
+        }
+        updateReportFilter { current ->
+            current.copy(
+                compareYearA = yearA,
+                compareYearB = yearB,
+                compareMonthNumber = sameMonthNumber,
+                useYtdComparison = useYtdComparison
+            )
         }
     }
 
@@ -577,6 +935,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val reportFilter: AdvancedReportFilter,
         val feedback: String?,
         val conflict: PendingPeriodConflict?,
-        val receipt: AdxReceipt?
+        val receipt: AdxReceipt?,
+        val periodLogs: List<AuditLogEntity>
     )
 }

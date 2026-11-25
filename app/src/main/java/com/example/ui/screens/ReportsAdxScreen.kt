@@ -70,6 +70,7 @@ import com.example.domain.export.ReportPdfExporter
 import com.example.domain.export.ReportShareManager
 import com.example.domain.export.ShareOutcome
 import com.example.domain.model.AdvancedReportFilter
+import com.example.domain.model.AuditLogFormatter
 import com.example.domain.model.CategoryBreakdownItem
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.PeriodFilterType
@@ -80,6 +81,9 @@ import com.example.integration.adx.AdxPackageReader
 import com.example.integration.adx.AdxReceipt
 import com.example.integration.adx.AdxReceiptShareManager
 import com.example.integration.adx.AdxReceiptStatus
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.example.ui.components.AdxImportDialog
 import com.example.ui.components.AdxTrustPairingDialog
 import com.example.ui.components.AdvancedFiltersModal
@@ -93,6 +97,7 @@ import com.example.ui.components.JustifiedKeyValueRow
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
+import com.example.ui.components.MonthYearPickerDialog
 import com.example.ui.components.ReportDateRangeDialog
 import com.example.ui.components.ReportExportDialog
 import com.example.ui.components.ReportTransactionInspectDialog
@@ -106,13 +111,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-private enum class ReportTab(val label: String) {
+internal enum class ReportTab(val label: String) {
     DRE_CATEGORIES("DRE & Categorias"),
     EVOLUTION_BALANCE("Evolução & Saldo"),
+    ANNUAL_YEARLY("Anual & Comparativo"),
     PROJECTION("Projeção"),
     RECURRING_TOP("Recorrentes & Top"),
     VEHICLES_REIMB("Veículos & Reemb."),
     INDICATORS_ADX("Indicadores & ADX")
+}
+
+internal fun defaultPdfSectionsForReportTab(tab: ReportTab): List<PdfReportSection> = when (tab) {
+    ReportTab.DRE_CATEGORIES -> listOf(PdfReportSection.DRE, PdfReportSection.CATEGORIES)
+    ReportTab.EVOLUTION_BALANCE -> listOf(PdfReportSection.EVOLUTION, PdfReportSection.BALANCE_HISTORY)
+    ReportTab.ANNUAL_YEARLY -> listOf(PdfReportSection.ANNUAL_CONSOLIDATED, PdfReportSection.YEAR_COMPARISON)
+    ReportTab.PROJECTION -> listOf(PdfReportSection.PROJECTED_CASH_FLOW)
+    ReportTab.RECURRING_TOP -> listOf(PdfReportSection.RECURRING, PdfReportSection.TOP_EXPENSES)
+    ReportTab.VEHICLES_REIMB -> listOf(PdfReportSection.REIMBURSEMENTS_VEHICLES)
+    ReportTab.INDICATORS_ADX -> listOf(PdfReportSection.HISTORICAL_INDICATORS)
 }
 
 private data class CategoryDrillDownSelection(
@@ -140,6 +156,10 @@ fun ReportsAdxScreen(
     onConfirmAdxImport: () -> Unit = {},
     onDismissAdxDialog: () -> Unit = {},
     onRegisterAutovexPublicKey: (String) -> Unit = {},
+    onEditTransaction: (TransactionEntity) -> Unit = {},
+    onDeleteTransaction: (TransactionEntity) -> Unit = {},
+    onOpenHistory: (TransactionEntity) -> Unit = {},
+    onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -150,6 +170,7 @@ fun ReportsAdxScreen(
 
     var selectedTab by remember { mutableStateOf(ReportTab.DRE_CATEGORIES) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
+    var showMonthYearPicker by remember { mutableStateOf(false) }
     var showAdvancedFilters by remember { mutableStateOf(false) }
     var drillDownSelection by remember { mutableStateOf<CategoryDrillDownSelection?>(null) }
     var inspectedTx by remember { mutableStateOf<TxInspectSelection?>(null) }
@@ -221,14 +242,7 @@ fun ReportsAdxScreen(
     }
 
     val currentTabPdfSections = remember(selectedTab) {
-        when (selectedTab) {
-            ReportTab.DRE_CATEGORIES -> listOf(PdfReportSection.DRE, PdfReportSection.CATEGORIES)
-            ReportTab.EVOLUTION_BALANCE -> listOf(PdfReportSection.EVOLUTION, PdfReportSection.BALANCE_HISTORY)
-            ReportTab.PROJECTION -> listOf(PdfReportSection.PROJECTED_CASH_FLOW)
-            ReportTab.RECURRING_TOP -> listOf(PdfReportSection.RECURRING, PdfReportSection.TOP_EXPENSES)
-            ReportTab.VEHICLES_REIMB -> listOf(PdfReportSection.DRE, PdfReportSection.CATEGORIES)
-            ReportTab.INDICATORS_ADX -> listOf(PdfReportSection.HISTORICAL_INDICATORS)
-        }
+        defaultPdfSectionsForReportTab(selectedTab)
     }
 
     fun triggerShare(artifact: ExportArtifact) {
@@ -261,7 +275,8 @@ fun ReportsAdxScreen(
                     categories = state.categories,
                     transactions = state.transactions,
                     vehicleEvents = state.vehicleEvents,
-                    reimbursements = state.reimbursements
+                    reimbursements = state.reimbursements,
+                    vehicles = state.vehicles
                 )
                 val artifact = withContext(Dispatchers.IO) {
                     val dir = ReportShareManager.resolveExportDirectory(context)
@@ -295,7 +310,8 @@ fun ReportsAdxScreen(
                     categories = state.categories,
                     transactions = state.transactions,
                     vehicleEvents = state.vehicleEvents,
-                    reimbursements = state.reimbursements
+                    reimbursements = state.reimbursements,
+                    vehicles = state.vehicles
                 )
                 val artifact = withContext(Dispatchers.IO) {
                     val dir = ReportShareManager.resolveExportDirectory(context)
@@ -381,7 +397,7 @@ fun ReportsAdxScreen(
                                 IconButton(
                                     onClick = { onShiftPeriod(-1) },
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("report_prev_period_btn")
                                 ) {
                                     Icon(
@@ -390,15 +406,23 @@ fun ReportsAdxScreen(
                                         tint = colors.steelHighlight
                                     )
                                 }
-                                EngravedText(
-                                    text = activePeriodLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    tone = FinancialTone.TELEMETRY
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showMonthYearPicker = true }
+                                        .padding(horizontal = 6.dp, vertical = 10.dp)
+                                        .testTag("report_month_year_picker_btn")
+                                ) {
+                                    EngravedText(
+                                        text = activePeriodLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        tone = FinancialTone.TELEMETRY
+                                    )
+                                }
                                 IconButton(
                                     onClick = { onShiftPeriod(1) },
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("report_next_period_btn")
                                 ) {
                                     Icon(
@@ -676,6 +700,33 @@ fun ReportsAdxScreen(
                     }
                 }
 
+                ReportTab.ANNUAL_YEARLY -> {
+                    item(key = "annual_consolidated_section") {
+                        AnnualConsolidatedSection(
+                            annual = report.annualConsolidated,
+                            regime = filter.regime,
+                            onSelectMonth = onSelectMonthYear
+                        )
+                    }
+                    item(key = "year_comparison_section") {
+                        YearComparisonSection(
+                            comparison = report.yearComparison,
+                            onSelectYearA = { yA ->
+                                if (yA != report.yearComparison.yearB) {
+                                    onUpdateReportFilter { it.copy(compareYearA = yA) }
+                                }
+                            },
+                            onSelectYearB = { yB ->
+                                if (yB != report.yearComparison.yearA) {
+                                    onUpdateReportFilter { it.copy(compareYearB = yB) }
+                                }
+                            },
+                            onSelectSameMonth = { m -> onUpdateReportFilter { it.copy(compareMonthNumber = m) } },
+                            onToggleYtd = { ytd -> onUpdateReportFilter { it.copy(useYtdComparison = ytd) } }
+                        )
+                    }
+                }
+
                 ReportTab.PROJECTION -> {
                     item(key = "projection_section") {
                         ProjectedCashFlowSection(
@@ -716,6 +767,29 @@ fun ReportsAdxScreen(
                             WeeklyReimbursementCyclesCard(
                                 cycles = report.vehicleReconciliation.weeklyCycles
                             )
+                        }
+                    } else {
+                        item(key = "report_weekly_cycles_empty") {
+                            DebossedWellBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("report_weekly_cycles_empty"),
+                                cornerRadius = 14.dp,
+                                accent = SteelAccent.CYAN,
+                                contentPadding = PaddingValues(14.dp)
+                            ) {
+                                EngravedLabel(
+                                    text = "CICLOS SEMANAIS DE REEMBOLSO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.telemetryCyan
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                EngravedText(
+                                    text = "Sem ciclos semanais de reembolso no período selecionado ($activePeriodLabel).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    tone = FinancialTone.NEUTRAL
+                                )
+                            }
                         }
                     }
                 }
@@ -962,7 +1036,7 @@ fun ReportsAdxScreen(
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 EngravedLabel(
-                                    text = log.summary,
+                                    text = AuditLogFormatter.formatHeadline(log.summary),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textPrimary,
                                     maxLines = 3
@@ -1014,7 +1088,10 @@ fun ReportsAdxScreen(
                 accountName = accName,
                 atypicalReason = sel.atypicalReason,
                 onDismiss = { inspectedTx = null },
-                onSettleRemaining = onSettleRemaining
+                onSettleRemaining = onSettleRemaining,
+                onEditClick = onEditTransaction,
+                onDeleteClick = onDeleteTransaction,
+                onHistoryClick = onOpenHistory
             )
         }
 
@@ -1027,6 +1104,18 @@ fun ReportsAdxScreen(
                 onApply = { start, end ->
                     onSetCustomDateRange(start, end)
                     showDateRangeDialog = false
+                }
+            )
+        }
+
+        if (showMonthYearPicker) {
+            MonthYearPickerDialog(
+                initialYear = state.monthlySnapshot.year,
+                initialMonthOneBased = state.monthlySnapshot.monthOneBased,
+                onDismiss = { showMonthYearPicker = false },
+                onSelect = { selectedYear, selectedMonth ->
+                    showMonthYearPicker = false
+                    onSelectMonthYear(selectedYear, selectedMonth)
                 }
             )
         }
@@ -1045,14 +1134,15 @@ fun ReportsAdxScreen(
 
         // Stage 3C Export PDF / CSV & Native Android Share Dialog
         exportDialogInitialFormat?.let { initialFmt ->
-            val exportCtx = remember(report, state.accounts, state.categories, state.transactions, state.vehicleEvents, state.reimbursements) {
+            val exportCtx = remember(report, state.accounts, state.categories, state.transactions, state.vehicleEvents, state.reimbursements, state.vehicles) {
                 ReportExportContext(
                     report = report,
                     accounts = state.accounts,
                     categories = state.categories,
                     transactions = state.transactions,
                     vehicleEvents = state.vehicleEvents,
-                    reimbursements = state.reimbursements
+                    reimbursements = state.reimbursements,
+                    vehicles = state.vehicles
                 )
             }
             ReportExportDialog(

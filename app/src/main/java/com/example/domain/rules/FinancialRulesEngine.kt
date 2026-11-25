@@ -5,17 +5,25 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.FinancialPeriodEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
+import com.example.data.local.AuditLogEntity
 import com.example.domain.model.AccountType
+import com.example.domain.model.AuditLogFormatter
 import com.example.domain.model.CashFlowPoint
 import com.example.domain.model.CategoryBreakdownItem
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.DashboardSummary
 import com.example.domain.model.FinancialHealthAnalysis
 import com.example.domain.model.FinancialPeriodFilter
+import com.example.domain.model.GeneralAccumulatedSummary
 import com.example.domain.model.HealthLevel
 import com.example.domain.model.HealthPillarInsight
+import com.example.domain.model.MonthOverMonthComparison
+import com.example.domain.model.MonthlyControlSnapshot
 import com.example.domain.model.MonthlyEvolutionPoint
+import com.example.domain.model.PeriodClosingSnapshot
+import com.example.domain.model.PeriodDivergenceReport
 import com.example.domain.model.PeriodStatus
 import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionStatus
@@ -26,6 +34,8 @@ import com.example.domain.model.WeeklyReimbursementCycle
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Calendar
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 sealed class ValidationResult {
@@ -74,9 +84,13 @@ object FinancialRulesEngine {
     fun checkTransactionDuplicate(
         candidate: TransactionEntity,
         existingTransactions: List<TransactionEntity>,
-        duplicateWindowMillis: Long = 60_000L
+        duplicateWindowMillis: Long = 60_000L,
+        excludeTransactionId: String? = null
     ): DeduplicationResult {
-        val active = existingTransactions.filter { it.status != TransactionStatus.CANCELLED }
+        val active = existingTransactions.filter {
+            it.status != TransactionStatus.CANCELLED &&
+                (excludeTransactionId == null || it.id != excludeTransactionId)
+        }
 
         if (!candidate.externalRecordId.isNullOrBlank()) {
             val extKey = candidate.externalRecordId.trim().uppercase()
@@ -569,7 +583,8 @@ object FinancialRulesEngine {
     fun computeWeeklyReimbursementCycles(
         reimbursements: List<ReimbursementEntity>,
         vehicleEvents: List<VehicleEventEntity>,
-        referenceDateOverrides: Map<String, Long> = emptyMap()
+        referenceDateOverrides: Map<String, Long> = emptyMap(),
+        receivedCentsOverrides: Map<String, Long> = emptyMap()
     ): List<WeeklyReimbursementCycle> {
         if (reimbursements.isEmpty()) return emptyList()
         val eventsById = vehicleEvents.associateBy { it.id }
@@ -602,15 +617,19 @@ object FinancialRulesEngine {
                 var tollRec = 0L
 
                 for (r in b.items) {
-                    val isKm = (r.distanceKm > 0.0 || r.ratePerKmCents > 0L) && !r.id.startsWith("reimb_toll_adx_")
+                    val ev = eventsById[r.vehicleEventId]
+                    val isKm = (r.distanceKm > 0.0 || r.ratePerKmCents > 0L) &&
+                        !r.id.startsWith("reimb_toll_adx_") &&
+                        ev?.costType != VehicleCostType.TOLL
+                    val effectiveReceived = receivedCentsOverrides[r.id] ?: r.amountReceivedCents
                     if (isKm) {
                         kmDue += r.amountDueCents
                         kmReq += r.amountRequestedCents
-                        kmRec += r.amountReceivedCents
+                        kmRec += effectiveReceived
                     } else {
                         tollDue += r.amountDueCents
                         tollReq += r.amountRequestedCents
-                        tollRec += r.amountReceivedCents
+                        tollRec += effectiveReceived
                     }
                 }
                 val kmPending = (kmDue - kmRec).coerceAtLeast(0L)
@@ -1047,15 +1066,459 @@ object FinancialRulesEngine {
         categories: List<CategoryEntity>,
         transactions: List<TransactionEntity>,
         filter: com.example.domain.model.AdvancedReportFilter,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        periods: List<FinancialPeriodEntity> = emptyList(),
+        vehicleEvents: List<VehicleEventEntity> = emptyList(),
+        reimbursements: List<ReimbursementEntity> = emptyList(),
+        vehicles: List<VehicleEntity> = emptyList(),
+        auditLogs: List<AuditLogEntity> = emptyList()
     ): com.example.domain.model.AdvancedFinancialReport =
         AdvancedReportsCalculator.compute(
             accounts = accounts,
             categories = categories,
             transactions = transactions,
             filter = filter,
+            nowMillis = nowMillis,
+            vehicleEvents = vehicleEvents,
+            reimbursements = reimbursements,
+            periods = periods,
+            vehicles = vehicles,
+            auditLogs = auditLogs
+        )
+
+    // ---- STAGE 2: MONTHLY CONTROL, GENERAL CUMULATIVE, MoM & PERIOD CLOSING ----
+
+    fun parsePeriodKey(periodKey: String): Pair<Int, Int>? {
+        val parts = periodKey.trim().split("-")
+        if (parts.size != 2) return null
+        val y = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        if (y !in 1970..2100 || m !in 1..12) return null
+        return y to m
+    }
+
+    fun formatPeriodKey(year: Int, monthOneBased: Int): String =
+        String.format(Locale.US, "%04d-%02d", year, monthOneBased.coerceIn(1, 12))
+
+    fun monthShortNamePt(monthOneBased: Int): String {
+        val names = listOf("", "Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez")
+        return names.getOrElse(monthOneBased) { monthOneBased.toString() }
+    }
+
+    fun resolveMonthBounds(year: Int, monthOneBased: Int): Pair<Long, Long> {
+        val normalizedMonth = (monthOneBased - 1).coerceIn(0, 11)
+        val cal = Calendar.getInstance().apply {
+            set(year, normalizedMonth, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val end = cal.timeInMillis - 1L
+        return start to end
+    }
+
+    fun referenceMillisForMonth(year: Int, monthOneBased: Int, dayOfMonth: Int = 15): Long {
+        val normalizedMonth = (monthOneBased - 1).coerceIn(0, 11)
+        return Calendar.getInstance().apply {
+            set(year, normalizedMonth, 1, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+            val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+            set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, maxDay))
+        }.timeInMillis
+    }
+
+    fun computeMonthlyControlSnapshotForKey(
+        periodKey: String,
+        transactions: List<TransactionEntity>,
+        vehicleEvents: List<VehicleEventEntity>,
+        reimbursements: List<ReimbursementEntity>,
+        periods: List<FinancialPeriodEntity>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MonthlyControlSnapshot {
+        val parsed = parsePeriodKey(periodKey) ?: run {
+            val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+            nowCal.get(Calendar.YEAR) to (nowCal.get(Calendar.MONTH) + 1)
+        }
+        return computeMonthlyControlSnapshot(
+            transactions = transactions,
+            vehicleEvents = vehicleEvents,
+            reimbursements = reimbursements,
+            periods = periods,
+            year = parsed.first,
+            monthOneBased = parsed.second,
             nowMillis = nowMillis
         )
+    }
+
+    fun computeMonthlyControlSnapshot(
+        transactions: List<TransactionEntity>,
+        vehicleEvents: List<VehicleEventEntity>,
+        reimbursements: List<ReimbursementEntity>,
+        periods: List<FinancialPeriodEntity>,
+        year: Int,
+        monthOneBased: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MonthlyControlSnapshot {
+        val (monthStart, monthEnd) = resolveMonthBounds(year, monthOneBased)
+        val periodKey = formatPeriodKey(year, monthOneBased)
+        val periodStatus = periods.firstOrNull { it.periodKey == periodKey }?.status ?: PeriodStatus.OPEN
+
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val nowYear = nowCal.get(Calendar.YEAR)
+        val nowMonth = nowCal.get(Calendar.MONTH) + 1
+        val nowDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        val todayStart = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val monthCal = Calendar.getInstance().apply { timeInMillis = monthStart }
+        val totalDaysInMonth = monthCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val isCurrentOngoing = (year == nowYear && monthOneBased == nowMonth)
+        val elapsedDays = when {
+            isCurrentOngoing -> nowDay.coerceIn(1, totalDaysInMonth)
+            year < nowYear || (year == nowYear && monthOneBased < nowMonth) -> totalDaysInMonth
+            else -> 0
+        }
+
+        val allMonthTx = transactions.filter { effectiveDateMillis(it) in monthStart..monthEnd }
+        val cancelledCount = allMonthTx.count { it.status == TransactionStatus.CANCELLED }
+        val activeMonthOperational = allMonthTx.filter {
+            it.status != TransactionStatus.CANCELLED && it.type != TransactionType.TRANSFER
+        }
+
+        val monthIncomes = activeMonthOperational.filter { it.type == TransactionType.INCOME }
+        val monthExpenses = activeMonthOperational.filter { it.type == TransactionType.EXPENSE }
+
+        val incomeEffective = monthIncomes.sumOf { it.effectiveAmountCents }
+        val incomePlanned = monthIncomes.sumOf { it.plannedAmountCents }
+        val incomePartialEff = monthIncomes
+            .filter { it.status == TransactionStatus.PARTIALLY_SETTLED }
+            .sumOf { it.effectiveAmountCents }
+        val incomePending = monthIncomes
+            .filter { it.reimbursementId.isNullOrBlank() }
+            .filter {
+                it.status == TransactionStatus.PLANNED ||
+                    it.status == TransactionStatus.DUE ||
+                    it.status == TransactionStatus.PARTIALLY_SETTLED
+            }
+            .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+        val reimbInflowsInMonth = monthIncomes
+            .filter { !it.reimbursementId.isNullOrBlank() }
+            .sumOf { it.effectiveAmountCents }
+
+        val expenseEffective = monthExpenses.sumOf { it.effectiveAmountCents }
+        val expensePlanned = monthExpenses.sumOf { it.plannedAmountCents }
+        val expensePartialEff = monthExpenses
+            .filter { it.status == TransactionStatus.PARTIALLY_SETTLED }
+            .sumOf { it.effectiveAmountCents }
+        val openExpenses = monthExpenses.filter {
+            it.status == TransactionStatus.PLANNED ||
+                it.status == TransactionStatus.DUE ||
+                it.status == TransactionStatus.PARTIALLY_SETTLED
+        }
+        val expensePending = openExpenses.sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+        val expenseOverduePending = openExpenses
+            .filter { tx ->
+                val refDue = tx.dueDateMillis ?: tx.competencyDateMillis
+                tx.status == TransactionStatus.DUE || refDue < todayStart
+            }
+            .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+
+        val eventsById = vehicleEvents.associateBy { it.id }
+        val monthReimbursements = reimbursements.filter { r ->
+            val refMillis = eventsById[r.vehicleEventId]?.eventDateMillis ?: r.createdAtMillis
+            refMillis in monthStart..monthEnd
+        }
+        val pendingReimbInMonth = monthReimbursements.sumOf {
+            (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L)
+        }
+        val openReimbCount = monthReimbursements.count { (it.amountDueCents - it.amountReceivedCents) > 0L }
+
+        val openOperationalTxCount = activeMonthOperational.count { tx ->
+            (tx.status == TransactionStatus.PLANNED ||
+                tx.status == TransactionStatus.DUE ||
+                tx.status == TransactionStatus.PARTIALLY_SETTLED) &&
+                (tx.plannedAmountCents - tx.effectiveAmountCents) > 0L &&
+                !(tx.type == TransactionType.INCOME && !tx.reimbursementId.isNullOrBlank())
+        }
+
+        return MonthlyControlSnapshot(
+            year = year,
+            monthOneBased = monthOneBased,
+            periodKey = periodKey,
+            periodLabel = CurrencyFormatter.formatMonthLabel(periodKey),
+            periodStatus = periodStatus,
+            isCurrentOngoingMonth = isCurrentOngoing,
+            elapsedDaysInMonth = elapsedDays,
+            totalDaysInMonth = totalDaysInMonth,
+            incomeEffectiveCents = incomeEffective,
+            incomePlannedCents = incomePlanned,
+            incomePartiallySettledEffectiveCents = incomePartialEff,
+            incomePendingCents = incomePending,
+            reimbursementInflowsInMonthCents = reimbInflowsInMonth,
+            expenseEffectiveCents = expenseEffective,
+            expensePlannedCents = expensePlanned,
+            expensePartiallySettledEffectiveCents = expensePartialEff,
+            expenseOverduePendingCents = expenseOverduePending,
+            expensePendingCents = expensePending,
+            netEffectiveCents = incomeEffective - expenseEffective,
+            netProjectedCents = incomePlanned - expensePlanned,
+            receivableInMonthCents = incomePending + pendingReimbInMonth,
+            payableInMonthCents = expensePending,
+            pendingReimbursementsInMonthCents = pendingReimbInMonth,
+            openItemsCount = openOperationalTxCount + openReimbCount,
+            cancelledItemsCount = cancelledCount
+        )
+    }
+
+    /**
+     * Global cumulative summary invariant to the selected month/year:
+     * - A. Historical operational totals (effective only; excludes initialBalanceCents, TRANSFER, CANCELLED)
+     * - B. Consolidated current liquid balance + global open receivables/payables/reimbursements
+     */
+    fun computeGeneralAccumulatedSummary(
+        accounts: List<AccountEntity>,
+        transactions: List<TransactionEntity>,
+        reimbursements: List<ReimbursementEntity>
+    ): GeneralAccumulatedSummary {
+        val active = transactions.filter { it.status != TransactionStatus.CANCELLED }
+
+        val accIncomeEffective = active
+            .filter { it.type == TransactionType.INCOME }
+            .sumOf { it.effectiveAmountCents }
+        val accExpenseEffective = active
+            .filter { it.type == TransactionType.EXPENSE }
+            .sumOf { it.effectiveAmountCents }
+
+        val liquidAccountIds = accounts
+            .filter { it.type != AccountType.CREDIT_CARD }
+            .map { it.id }
+            .toSet()
+        val initialLiquidBalance = accounts
+            .filter { it.type != AccountType.CREDIT_CARD }
+            .sumOf { it.initialBalanceCents }
+
+        var netEffectiveLiquidMovements = 0L
+        for (tx in active) {
+            val settled = tx.effectiveAmountCents
+            if (settled <= 0L) continue
+            when (tx.type) {
+                TransactionType.INCOME -> if (tx.accountId in liquidAccountIds) netEffectiveLiquidMovements += settled
+                TransactionType.EXPENSE -> if (tx.accountId in liquidAccountIds) netEffectiveLiquidMovements -= settled
+                TransactionType.TRANSFER -> {
+                    if (tx.accountId in liquidAccountIds) netEffectiveLiquidMovements -= settled
+                    if (tx.destinationAccountId in liquidAccountIds) netEffectiveLiquidMovements += settled
+                }
+            }
+        }
+        val consolidatedBalance = initialLiquidBalance + netEffectiveLiquidMovements
+
+        val globalOperationalReceivable = active
+            .filter { it.type == TransactionType.INCOME && it.reimbursementId.isNullOrBlank() }
+            .filter {
+                it.status == TransactionStatus.PLANNED ||
+                    it.status == TransactionStatus.DUE ||
+                    it.status == TransactionStatus.PARTIALLY_SETTLED
+            }
+            .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+
+        val globalPendingReimbursements = reimbursements.sumOf {
+            (it.amountDueCents - it.amountReceivedCents).coerceAtLeast(0L)
+        }
+
+        val globalAccountsPayable = active
+            .filter { it.type == TransactionType.EXPENSE }
+            .filter {
+                it.status == TransactionStatus.PLANNED ||
+                    it.status == TransactionStatus.DUE ||
+                    it.status == TransactionStatus.PARTIALLY_SETTLED
+            }
+            .sumOf { (it.plannedAmountCents - it.effectiveAmountCents).coerceAtLeast(0L) }
+
+        return GeneralAccumulatedSummary(
+            accumulatedEffectiveIncomeCents = accIncomeEffective,
+            accumulatedEffectiveExpenseCents = accExpenseEffective,
+            accumulatedOperationalNetCents = accIncomeEffective - accExpenseEffective,
+            consolidatedBalanceCents = consolidatedBalance,
+            globalOperationalReceivableCents = globalOperationalReceivable,
+            globalPendingReimbursementsCents = globalPendingReimbursements,
+            globalAccountsReceivableCents = globalOperationalReceivable + globalPendingReimbursements,
+            globalAccountsPayableCents = globalAccountsPayable
+        )
+    }
+
+    fun computeMonthOverMonthComparison(
+        transactions: List<TransactionEntity>,
+        vehicleEvents: List<VehicleEventEntity>,
+        reimbursements: List<ReimbursementEntity>,
+        periods: List<FinancialPeriodEntity>,
+        year: Int,
+        monthOneBased: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MonthOverMonthComparison {
+        val current = computeMonthlyControlSnapshot(
+            transactions = transactions,
+            vehicleEvents = vehicleEvents,
+            reimbursements = reimbursements,
+            periods = periods,
+            year = year,
+            monthOneBased = monthOneBased,
+            nowMillis = nowMillis
+        )
+        val prevCal = Calendar.getInstance().apply {
+            set(year, (monthOneBased - 1).coerceIn(0, 11), 15, 12, 0, 0)
+            add(Calendar.MONTH, -1)
+        }
+        val prevYear = prevCal.get(Calendar.YEAR)
+        val prevMonth = prevCal.get(Calendar.MONTH) + 1
+        val previous = computeMonthlyControlSnapshot(
+            transactions = transactions,
+            vehicleEvents = vehicleEvents,
+            reimbursements = reimbursements,
+            periods = periods,
+            year = prevYear,
+            monthOneBased = prevMonth,
+            nowMillis = nowMillis
+        )
+
+        val incomeDiff = current.incomeEffectiveCents - previous.incomeEffectiveCents
+        val expenseDiff = current.expenseEffectiveCents - previous.expenseEffectiveCents
+        val netDiff = current.netEffectiveCents - previous.netEffectiveCents
+
+        val mtdDays = if (current.isCurrentOngoingMonth) {
+            minOf(current.elapsedDaysInMonth, previous.totalDaysInMonth).coerceAtLeast(1)
+        } else {
+            0
+        }
+
+        var mtdCurInc = 0L
+        var mtdCurExp = 0L
+        var mtdPrevInc = 0L
+        var mtdPrevExp = 0L
+
+        if (current.isCurrentOngoingMonth && mtdDays > 0) {
+            val (curStart, _) = resolveMonthBounds(year, monthOneBased)
+            val curMtdEnd = Calendar.getInstance().apply {
+                set(year, (monthOneBased - 1).coerceIn(0, 11), mtdDays.coerceAtMost(current.totalDaysInMonth), 23, 59, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+
+            val (prevStart, _) = resolveMonthBounds(prevYear, prevMonth)
+            val prevMtdEnd = Calendar.getInstance().apply {
+                set(prevYear, (prevMonth - 1).coerceIn(0, 11), mtdDays.coerceAtMost(previous.totalDaysInMonth), 23, 59, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+
+            val activeOps = transactions.filter {
+                it.status != TransactionStatus.CANCELLED && it.type != TransactionType.TRANSFER
+            }
+            for (tx in activeOps) {
+                val d = effectiveDateMillis(tx)
+                val amt = tx.effectiveAmountCents
+                if (amt <= 0L) continue
+                if (d in curStart..curMtdEnd) {
+                    if (tx.type == TransactionType.INCOME) mtdCurInc += amt else mtdCurExp += amt
+                } else if (d in prevStart..prevMtdEnd) {
+                    if (tx.type == TransactionType.INCOME) mtdPrevInc += amt else mtdPrevExp += amt
+                }
+            }
+        }
+
+        val mtdCurNet = mtdCurInc - mtdCurExp
+        val mtdPrevNet = mtdPrevInc - mtdPrevExp
+
+        val partialNotice = if (current.isCurrentOngoingMonth) {
+            "MÊS EM ANDAMENTO (${current.elapsedDaysInMonth} de ${current.totalDaysInMonth} dias): comparando com ${previous.periodLabel} completo (${previous.totalDaysInMonth} dias)."
+        } else {
+            null
+        }
+
+        return MonthOverMonthComparison(
+            currentPeriodKey = current.periodKey,
+            currentPeriodLabel = current.periodLabel,
+            previousPeriodKey = previous.periodKey,
+            previousPeriodLabel = previous.periodLabel,
+            currentIncomeEffectiveCents = current.incomeEffectiveCents,
+            previousIncomeEffectiveCents = previous.incomeEffectiveCents,
+            incomeDiffCents = incomeDiff,
+            incomeDiffPercent = percentDeltaOrNull(current.incomeEffectiveCents, previous.incomeEffectiveCents),
+            currentExpenseEffectiveCents = current.expenseEffectiveCents,
+            previousExpenseEffectiveCents = previous.expenseEffectiveCents,
+            expenseDiffCents = expenseDiff,
+            expenseDiffPercent = percentDeltaOrNull(current.expenseEffectiveCents, previous.expenseEffectiveCents),
+            currentNetEffectiveCents = current.netEffectiveCents,
+            previousNetEffectiveCents = previous.netEffectiveCents,
+            netDiffCents = netDiff,
+            netDiffPercent = percentDeltaOrNull(current.netEffectiveCents, previous.netEffectiveCents),
+            isPartialCurrentMonth = current.isCurrentOngoingMonth,
+            partialNotice = partialNotice,
+            elapsedDaysCurrent = current.elapsedDaysInMonth,
+            totalDaysCurrent = current.totalDaysInMonth,
+            totalDaysPrevious = previous.totalDaysInMonth,
+            mtdDaysCompared = mtdDays,
+            mtdCurrentIncomeCents = mtdCurInc,
+            mtdPreviousIncomeCents = mtdPrevInc,
+            mtdIncomeDiffPercent = if (mtdDays > 0) percentDeltaOrNull(mtdCurInc, mtdPrevInc) else null,
+            mtdCurrentExpenseCents = mtdCurExp,
+            mtdPreviousExpenseCents = mtdPrevExp,
+            mtdExpenseDiffPercent = if (mtdDays > 0) percentDeltaOrNull(mtdCurExp, mtdPrevExp) else null,
+            mtdCurrentNetCents = mtdCurNet,
+            mtdPreviousNetCents = mtdPrevNet,
+            mtdNetDiffPercent = if (mtdDays > 0) percentDeltaOrNull(mtdCurNet, mtdPrevNet) else null
+        )
+    }
+
+    fun extractLatestClosingSnapshot(
+        periodKey: String,
+        periodAuditLogs: List<AuditLogEntity>
+    ): PeriodClosingSnapshot? =
+        periodAuditLogs
+            .asSequence()
+            .filter { it.entityType == "PERIOD" && it.entityId == periodKey }
+            .sortedByDescending { it.timestampMillis }
+            .mapNotNull { AuditLogFormatter.parsePeriodSnapshot(it.summary) }
+            .firstOrNull()
+
+    fun computePeriodDivergence(
+        currentSnapshot: MonthlyControlSnapshot,
+        latestSnapshot: PeriodClosingSnapshot?
+    ): PeriodDivergenceReport {
+        if (latestSnapshot == null || currentSnapshot.periodStatus == PeriodStatus.OPEN) {
+            return PeriodDivergenceReport(periodKey = currentSnapshot.periodKey, hasDivergence = false)
+        }
+        val incDelta = currentSnapshot.incomeEffectiveCents - latestSnapshot.effectiveIncomeCents
+        val expDelta = currentSnapshot.expenseEffectiveCents - latestSnapshot.effectiveExpenseCents
+        val netDelta = currentSnapshot.netEffectiveCents - latestSnapshot.netEffectiveCents
+        val payableDelta = currentSnapshot.payableInMonthCents - latestSnapshot.payableInMonthCents
+        val recDelta = currentSnapshot.receivableInMonthCents - latestSnapshot.receivableInMonthCents
+
+        val messages = buildList {
+            if (incDelta != 0L) add("Receitas efetivas alteraram em ${CurrencyFormatter.formatCents(incDelta, true)} após o fechamento.")
+            if (expDelta != 0L) add("Despesas efetivas alteraram em ${CurrencyFormatter.formatCents(expDelta, true)} após o fechamento.")
+            if (netDelta != 0L) add("Resultado líquido alterou em ${CurrencyFormatter.formatCents(netDelta, true)} após o fechamento.")
+            if (payableDelta != 0L) add("A pagar do mês alterou em ${CurrencyFormatter.formatCents(payableDelta, true)}.")
+            if (recDelta != 0L) add("A receber do mês alterou em ${CurrencyFormatter.formatCents(recDelta, true)}.")
+        }
+
+        return PeriodDivergenceReport(
+            periodKey = currentSnapshot.periodKey,
+            hasDivergence = messages.isNotEmpty(),
+            snapshotTimestampMillis = latestSnapshot.snapshotTimestampMillis,
+            divergenceMessages = messages,
+            incomeDeltaCents = incDelta,
+            expenseDeltaCents = expDelta,
+            netDeltaCents = netDelta
+        )
+    }
+
+    internal fun percentDeltaOrNull(current: Long, previous: Long): Float? {
+        if (previous == 0L) return null
+        return ((current - previous).toFloat() / abs(previous).toFloat()) * 100f
+    }
 
     /**
      * Returns filtered transactions for an income or expense category drill-down in Advanced Reports.

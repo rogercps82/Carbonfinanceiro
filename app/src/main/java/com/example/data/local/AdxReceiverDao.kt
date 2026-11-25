@@ -39,6 +39,12 @@ interface AdxReceiverDao {
     @Query("SELECT * FROM adx_conflicts WHERE packageId = :packageId")
     suspend fun getConflictsForPackage(packageId: String): List<AdxConflictEntity>
 
+    @Query("SELECT * FROM adx_conflicts WHERE syncUuid = :syncUuid AND resolutionStatus != 'RESOLVED'")
+    suspend fun getUnresolvedConflictsForSyncUuid(syncUuid: String): List<AdxConflictEntity>
+
+    @Query("SELECT * FROM adx_conflicts WHERE resolutionStatus != 'RESOLVED' ORDER BY createdAtMillis DESC")
+    suspend fun getAllUnresolvedConflictsOnce(): List<AdxConflictEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConflict(conflict: AdxConflictEntity)
 

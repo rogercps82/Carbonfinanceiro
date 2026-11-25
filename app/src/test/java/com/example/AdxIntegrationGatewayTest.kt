@@ -46,6 +46,9 @@ class AdxIntegrationGatewayTest {
         override suspend fun upsertVehicle(vehicle: VehicleEntity) { vehicles.add(vehicle) }
         override fun observeVehicleEvents(): Flow<List<VehicleEventEntity>> = MutableStateFlow(events)
         override suspend fun getVehicleEventsOnce(): List<VehicleEventEntity> = events.toList()
+        override suspend fun getEventById(id: String): VehicleEventEntity? = events.firstOrNull { it.id == id }
+        override suspend fun findByLinkedTransactionId(transactionId: String): VehicleEventEntity? =
+            events.firstOrNull { it.linkedTransactionId == transactionId }
         override suspend fun upsertEvent(event: VehicleEventEntity) { events.add(event) }
         override suspend fun deleteDemoVehicleEvents() { events.removeAll { it.isDemoData } }
         override suspend fun deleteDemoVehicles() { vehicles.removeAll { it.isDemoData } }
@@ -64,6 +67,10 @@ class AdxIntegrationGatewayTest {
     private class FakeAuditLogDao : AuditLogDao {
         val logs = mutableListOf<AuditLogEntity>()
         override fun observeRecentLogs(): Flow<List<AuditLogEntity>> = MutableStateFlow(logs)
+        override fun observeLogsForEntity(entityType: String, entityId: String): Flow<List<AuditLogEntity>> =
+            MutableStateFlow(logs.filter { it.entityType == entityType && it.entityId == entityId }.sortedBy { it.timestampMillis })
+        override suspend fun getLogsForEntityOnce(entityType: String, entityId: String): List<AuditLogEntity> =
+            logs.filter { it.entityType == entityType && it.entityId == entityId }.sortedBy { it.timestampMillis }
         override suspend fun insert(log: AuditLogEntity) { logs.add(log) }
     }
 

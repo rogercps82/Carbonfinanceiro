@@ -77,16 +77,25 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.local.TransactionEntity
+import com.example.data.repository.OperationResult
 import com.example.domain.model.AccountType
+import com.example.domain.model.ExternalSourceSystem
+import com.example.domain.model.SyncState
+import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
 import com.example.ui.components.CarbonFiberBackground
 import com.example.ui.components.CustomPeriodDialog
+import com.example.ui.components.DeleteTransactionConfirmDialog
 import com.example.ui.components.EngravedLabel
+import com.example.ui.components.ManageCategoriesDialog
 import com.example.ui.components.NewAccountDialog
 import com.example.ui.components.NewTransactionDialog
 import com.example.ui.components.NewVehicleDialog
 import com.example.ui.components.NewVehicleEventDialog
 import com.example.ui.components.PeriodConflictResolutionDialog
+import com.example.ui.components.ProtectedTransactionDialog
+import com.example.ui.components.TransactionHistoryDialog
 import com.example.ui.components.TransferDialog
 import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.DashboardScreen
@@ -146,11 +155,56 @@ fun VexFinApp(
 
     // Modal visibility states
     var newTxType by remember { mutableStateOf<TransactionType?>(null) }
+    var editingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+    var deletingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+    var historyTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+    var protectedTxInfo by remember { mutableStateOf<Pair<TransactionEntity, String>?>(null) }
+    var manageCategoriesInitialType by remember { mutableStateOf<TransactionType?>(null) }
     var showNewAccount by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     var showNewVehicle by remember { mutableStateOf(false) }
     var showNewVehicleEvent by remember { mutableStateOf(false) }
     var showCustomPeriod by remember { mutableStateOf(false) }
+
+    fun resolveProtectionReason(tx: TransactionEntity, allowTransfer: Boolean): String? {
+        if (tx.status == TransactionStatus.CANCELLED) {
+            return "Este lançamento já está cancelado e permanece apenas na trilha de auditoria."
+        }
+        if (tx.externalSource == ExternalSourceSystem.AUTOVEX_ADX ||
+            tx.externalSource == ExternalSourceSystem.FUTURE_SYNC ||
+            tx.syncState != SyncState.LOCAL_ONLY
+        ) {
+            return "Lançamento sincronizado via integração (${tx.externalSource.name}). Para preservar a integridade e idempotência da conciliação ADX, alterações devem ser feitas no AUTOVEX ou consultadas em Veículos / Reembolsos."
+        }
+        if (tx.reimbursementId != null || state.reimbursements.any { it.linkedCashFlowTransactionId == tx.id }) {
+            return "Lançamento vinculado a um reembolso. Utilize a aba Veículos / Reembolsos para manter a conciliação financeira íntegra."
+        }
+        if (tx.vehicleId != null || state.vehicleEvents.any { it.linkedTransactionId == tx.id }) {
+            return "Lançamento vinculado a evento veicular. Gerencie pela aba Veículos para preservar histórico e quilometragem."
+        }
+        if (!allowTransfer && tx.type == TransactionType.TRANSFER) {
+            return "Transferências entre contas não são editáveis pelo formulário de receitas e despesas."
+        }
+        return null
+    }
+
+    fun requestEditTransaction(tx: TransactionEntity) {
+        val reason = resolveProtectionReason(tx, allowTransfer = false)
+        if (reason != null) {
+            protectedTxInfo = tx to reason
+        } else {
+            editingTransaction = tx
+        }
+    }
+
+    fun requestDeleteTransaction(tx: TransactionEntity) {
+        val reason = resolveProtectionReason(tx, allowTransfer = true)
+        if (reason != null) {
+            protectedTxInfo = tx to reason
+        } else {
+            deletingTransaction = tx
+        }
+    }
 
     LaunchedEffect(state.feedbackMessage) {
         val msg = state.feedbackMessage
@@ -331,7 +385,9 @@ fun VexFinApp(
                                 onOpenTransfer = { showTransfer = true },
                                 onLoadDemo = viewModel::loadDemoData,
                                 onClearDemo = viewModel::clearDemoData,
-                                onNavigateToVehicles = { navigateToModule(VexFinRoutes.VEHICLES) }
+                                onNavigateToVehicles = { navigateToModule(VexFinRoutes.VEHICLES) },
+                                onShiftMonth = viewModel::shiftReferenceMonth,
+                                onSelectMonthYear = viewModel::selectMonthYear
                             )
                         }
                         composable(VexFinRoutes.TRANSACTIONS) {
@@ -342,6 +398,12 @@ fun VexFinApp(
                                     val rem = (tx.plannedAmountCents - tx.effectiveAmountCents).coerceAtLeast(0L)
                                     viewModel.settleTransaction(tx.id, rem)
                                 },
+                                onEditTransaction = ::requestEditTransaction,
+                                onDeleteTransaction = ::requestDeleteTransaction,
+                                onOpenHistory = { tx -> historyTransaction = tx },
+                                onOpenManageCategories = { catType -> manageCategoriesInitialType = catType },
+                                onShiftMonth = viewModel::shiftReferenceMonth,
+                                onSelectMonthYear = viewModel::selectMonthYear,
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -351,6 +413,10 @@ fun VexFinApp(
                                 onOpenNewAccount = { showNewAccount = true },
                                 onOpenTransfer = { showTransfer = true },
                                 onUpdatePeriodStatus = viewModel::updatePeriodStatus,
+                                onShiftMonth = viewModel::shiftReferenceMonth,
+                                onSelectMonthYear = viewModel::selectMonthYear,
+                                onCloseOrReconcilePeriod = viewModel::closeOrReconcilePeriod,
+                                onReopenPeriod = viewModel::reopenPeriod,
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -390,6 +456,10 @@ fun VexFinApp(
                                 onConfirmAdxImport = viewModel::confirmAndCommitAdxImport,
                                 onDismissAdxDialog = viewModel::dismissAdxImportDialog,
                                 onRegisterAutovexPublicKey = viewModel::registerTrustedAutovexPublicKey,
+                                onEditTransaction = ::requestEditTransaction,
+                                onDeleteTransaction = ::requestDeleteTransaction,
+                                onOpenHistory = { tx -> historyTransaction = tx },
+                                onSelectMonthYear = viewModel::selectMonthYear,
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -406,7 +476,15 @@ fun VexFinApp(
                 categories = state.categories,
                 onDismiss = { newTxType = null },
                 onCreateAccountQuick = { showNewAccount = true },
-                onSave = { title, notes, type, status, planned, effective, catId, accId, rec, inst ->
+                onCreateCategoryInline = { catName, catType, iconKey, colorHex, onCreated ->
+                    viewModel.createCategory(catName, catType, iconKey, colorHex) { res ->
+                        if (res is OperationResult.Success) {
+                            onCreated(res.data)
+                        }
+                    }
+                },
+                onOpenManageCategories = { catType -> manageCategoriesInitialType = catType },
+                onSave = { title, notes, type, status, planned, effective, dateMillis, catId, accId, rec, inst ->
                     viewModel.addTransaction(
                         title = title,
                         notes = notes,
@@ -414,7 +492,7 @@ fun VexFinApp(
                         status = status,
                         plannedAmountCents = planned,
                         effectiveAmountCents = effective,
-                        dateMillis = System.currentTimeMillis(),
+                        dateMillis = dateMillis,
                         categoryId = catId,
                         accountId = accId,
                         recurrence = rec,
@@ -422,6 +500,102 @@ fun VexFinApp(
                     )
                     newTxType = null
                 }
+            )
+        }
+
+        editingTransaction?.let { txToEdit ->
+            NewTransactionDialog(
+                initialType = txToEdit.type,
+                accounts = state.accounts,
+                categories = state.categories,
+                editingTransaction = txToEdit,
+                onDismiss = { editingTransaction = null },
+                onCreateAccountQuick = { showNewAccount = true },
+                onCreateCategoryInline = { catName, catType, iconKey, colorHex, onCreated ->
+                    viewModel.createCategory(catName, catType, iconKey, colorHex) { res ->
+                        if (res is OperationResult.Success) {
+                            onCreated(res.data)
+                        }
+                    }
+                },
+                onOpenManageCategories = { catType -> manageCategoriesInitialType = catType },
+                onSave = { title, notes, type, status, planned, effective, dateMillis, catId, accId, rec, _ ->
+                    viewModel.updateTransaction(
+                        transactionId = txToEdit.id,
+                        title = title,
+                        notes = notes,
+                        type = type,
+                        status = status,
+                        plannedAmountCents = planned,
+                        effectiveAmountCents = effective,
+                        competencyDateMillis = dateMillis,
+                        categoryId = catId,
+                        accountId = accId,
+                        recurrence = rec,
+                        onSuccess = { editingTransaction = null }
+                    )
+                }
+            )
+        }
+
+        deletingTransaction?.let { txToDelete ->
+            val catName = state.categories.firstOrNull { it.id == txToDelete.categoryId }?.name ?: "Categoria"
+            val accName = state.accounts.firstOrNull { it.id == txToDelete.accountId }?.name ?: "Conta"
+            DeleteTransactionConfirmDialog(
+                transaction = txToDelete,
+                categoryName = catName,
+                accountName = accName,
+                onDismiss = { deletingTransaction = null },
+                onConfirmCancel = { reason ->
+                    viewModel.cancelTransaction(
+                        transactionId = txToDelete.id,
+                        reason = reason,
+                        onSuccess = { deletingTransaction = null }
+                    )
+                }
+            )
+        }
+
+        protectedTxInfo?.let { (tx, reason) ->
+            val canGoVehicles = tx.externalSource == ExternalSourceSystem.AUTOVEX_ADX ||
+                tx.reimbursementId != null ||
+                tx.vehicleId != null ||
+                state.reimbursements.any { it.linkedCashFlowTransactionId == tx.id } ||
+                state.vehicleEvents.any { it.linkedTransactionId == tx.id }
+            ProtectedTransactionDialog(
+                transaction = tx,
+                reason = reason,
+                onDismiss = { protectedTxInfo = null },
+                onOpenHistory = { historyTransaction = tx },
+                onNavigateToVehicles = if (canGoVehicles) {
+                    { navigateToModule(VexFinRoutes.VEHICLES) }
+                } else null
+            )
+        }
+
+        historyTransaction?.let { tx ->
+            val logs by viewModel.observeTransactionHistory(tx.id).collectAsStateWithLifecycle(initialValue = emptyList())
+            TransactionHistoryDialog(
+                transaction = tx,
+                logs = logs,
+                onDismiss = { historyTransaction = null }
+            )
+        }
+
+        manageCategoriesInitialType?.let { initialCatType ->
+            ManageCategoriesDialog(
+                categories = state.categories,
+                transactions = state.transactions,
+                initialType = initialCatType,
+                onDismiss = { manageCategoriesInitialType = null },
+                onCreateCategory = { name, type, iconKey, colorHex ->
+                    viewModel.createCategory(name, type, iconKey, colorHex)
+                },
+                onRenameCategory = { id, newName, iconKey, colorHex ->
+                    viewModel.renameCategory(id, newName, iconKey, colorHex)
+                },
+                onSetArchived = viewModel::setCategoryArchived,
+                onDeleteUnused = viewModel::deleteCustomCategoryIfUnused
             )
         }
 

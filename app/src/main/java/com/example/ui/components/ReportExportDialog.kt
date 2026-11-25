@@ -46,6 +46,21 @@ import com.example.domain.export.ReportExportContext
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 
+internal fun defaultCsvDatasetForPdfSections(sections: List<PdfReportSection>): CsvExportDataset =
+    when (sections.firstOrNull()) {
+        PdfReportSection.DRE -> CsvExportDataset.DRE
+        PdfReportSection.CATEGORIES -> CsvExportDataset.CATEGORIES
+        PdfReportSection.EVOLUTION -> CsvExportDataset.MONTHLY_EVOLUTION
+        PdfReportSection.BALANCE_HISTORY, PdfReportSection.PROJECTED_CASH_FLOW -> CsvExportDataset.CASH_FLOW
+        PdfReportSection.RECURRING -> CsvExportDataset.RECURRING
+        PdfReportSection.TOP_EXPENSES -> CsvExportDataset.TOP_EXPENSES
+        PdfReportSection.HISTORICAL_INDICATORS -> CsvExportDataset.HISTORICAL_INDICATORS
+        PdfReportSection.ANNUAL_CONSOLIDATED -> CsvExportDataset.ANNUAL_CONSOLIDATED
+        PdfReportSection.YEAR_COMPARISON -> CsvExportDataset.YEAR_COMPARISON
+        PdfReportSection.REIMBURSEMENTS_VEHICLES -> CsvExportDataset.REIMBURSEMENTS_VEHICLES
+        null -> CsvExportDataset.DRE
+    }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReportExportDialog(
@@ -68,17 +83,7 @@ fun ReportExportDialog(
         mutableStateOf(currentTabSections.ifEmpty { listOf(PdfReportSection.DRE) }.toSet())
     }
     var selectedCsvDataset by remember(currentTabSections) {
-        val defaultDataset = when (currentTabSections.firstOrNull()) {
-            PdfReportSection.DRE -> CsvExportDataset.DRE
-            PdfReportSection.CATEGORIES -> CsvExportDataset.CATEGORIES
-            PdfReportSection.EVOLUTION -> CsvExportDataset.MONTHLY_EVOLUTION
-            PdfReportSection.BALANCE_HISTORY, PdfReportSection.PROJECTED_CASH_FLOW -> CsvExportDataset.CASH_FLOW
-            PdfReportSection.RECURRING -> CsvExportDataset.RECURRING
-            PdfReportSection.TOP_EXPENSES -> CsvExportDataset.TOP_EXPENSES
-            PdfReportSection.HISTORICAL_INDICATORS -> CsvExportDataset.HISTORICAL_INDICATORS
-            null -> CsvExportDataset.DRE
-        }
-        mutableStateOf(defaultDataset)
+        mutableStateOf(defaultCsvDatasetForPdfSections(currentTabSections))
     }
 
     Dialog(
@@ -216,7 +221,7 @@ fun ReportExportDialog(
                                 .testTag("export_pdf_current_tab_chip")
                         )
                         MetallicFilterChip(
-                            label = "Consolidado (8)",
+                            label = "Consolidado (${PdfReportSection.entries.size})",
                             selected = isAllSelected,
                             accentColor = colors.incomeGreen,
                             onClick = {

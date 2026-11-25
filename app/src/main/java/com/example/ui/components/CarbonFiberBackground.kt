@@ -61,21 +61,12 @@ private object LuxuryCarbonTextureCache {
             }
             val source = BitmapFactory.decodeResource(
                 context.resources,
-                R.drawable.img_carbon_sleek_bg_1795466823700,
+                R.drawable.img_carbon_smoked_gloss_bg_1795638001088,
                 opts
             )
-            // Crop cleanly to the uniform, glare-free dark clear-coated 3K carbon composite region
-            val x = (source.width * 0.24f).toInt().coerceIn(0, source.width - 1)
-            val y = (source.height * 0.44f).toInt().coerceIn(0, source.height - 1)
-            val cropW = (source.width * 0.72f).toInt().coerceAtMost(source.width - x).coerceAtLeast(1)
-            val cropH = (source.height * 0.54f).toInt().coerceAtMost(source.height - y).coerceAtLeast(1)
-
-            val cropped = Bitmap.createBitmap(source, x, y, cropW, cropH)
-            if (cropped != source) {
-                source.recycle()
-            }
-            fullBackdrop = cropped
-            return cropped
+            // Full-bleed dark smoked-gloss automotive 2x2 twill carbon panel matching VexFin's obsidian-steel palette
+            fullBackdrop = source
+            return source
         }
     }
 
@@ -84,24 +75,29 @@ private object LuxuryCarbonTextureCache {
         synchronized(this) {
             recessedWellTile?.takeIf { !it.isRecycled }?.let { return it }
             val base = getFullBackdrop(context)
-            // Create a deeper, slightly tighter-contrast satin clearcoat carbon surface for recessed wells
-            val targetW = base.width.coerceAtMost(720)
-            val targetH = ((targetW.toFloat() / base.width.toFloat()) * base.height).toInt().coerceAtLeast(1)
+            // Sample the uniform deep-obsidian glossy carbon zone for crisp foreground legibility in recessed wells
+            val cropX = (base.width * 0.14f).toInt().coerceIn(0, base.width - 1)
+            val cropY = (base.height * 0.42f).toInt().coerceIn(0, base.height - 1)
+            val cropW = (base.width * 0.72f).toInt().coerceAtMost(base.width - cropX).coerceAtLeast(1)
+            val cropH = (base.height * 0.48f).toInt().coerceAtMost(base.height - cropY).coerceAtLeast(1)
+
+            val targetW = cropW.coerceAtMost(640)
+            val targetH = ((targetW.toFloat() / cropW.toFloat()) * cropH).toInt().coerceAtLeast(1)
             val wellBmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
             val canvas = AndroidCanvas(wellBmp)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 colorFilter = ColorMatrixColorFilter(
                     AndroidColorMatrix(
                         floatArrayOf(
-                            0.84f, 0f, 0f, 0f, -5f,
-                            0f, 0.86f, 0f, 0f, -4f,
-                            0f, 0f, 0.90f, 0f, -3f,
+                            0.82f, 0f, 0f, 0f, -4f,
+                            0f, 0.84f, 0f, 0f, -4f,
+                            0f, 0f, 0.88f, 0f, -3f,
                             0f, 0f, 0f, 1f, 0f
                         )
                     )
                 )
             }
-            val srcRect = android.graphics.Rect(0, 0, base.width, base.height)
+            val srcRect = android.graphics.Rect(cropX, cropY, cropX + cropW, cropY + cropH)
             val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
             canvas.drawBitmap(base, srcRect, dstRect, paint)
             recessedWellTile = wellBmp
@@ -111,7 +107,7 @@ private object LuxuryCarbonTextureCache {
 }
 
 /**
- * Photorealistic luxury clear-coated 3K carbon-fiber shader brush backed by the cached composite panel.
+ * Photorealistic luxury dark smoked-gloss clear-coated automotive 2x2 twill carbon-fiber shader brush.
  */
 @Composable
 fun rememberCarbonFiberBrush(): ShaderBrush {
@@ -124,8 +120,8 @@ fun rememberCarbonFiberBrush(): ShaderBrush {
 }
 
 /**
- * Sleek clear-coated automotive 3K micro-carbon shader brush tuned specifically for recessed
- * [DebossedWellBox] information and value cavities — crisp, rigid, and deeply recessed.
+ * Dark smoked-gloss automotive 2x2 micro-carbon shader brush tuned specifically for recessed
+ * [DebossedWellBox] information and value cavities — rich depth with crisp text readability.
  */
 @Composable
 fun rememberPremiumWellCarbonBrush(): ShaderBrush {
@@ -133,7 +129,7 @@ fun rememberPremiumWellCarbonBrush(): ShaderBrush {
     return remember(context) {
         val bitmap = LuxuryCarbonTextureCache.getRecessedWellBitmap(context)
         val shader = BitmapShader(bitmap, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR).apply {
-            setLocalMatrix(Matrix().apply { setScale(0.92f, 0.92f) })
+            setLocalMatrix(Matrix().apply { setScale(0.76f, 0.76f) })
         }
         ShaderBrush(shader)
     }
@@ -171,9 +167,9 @@ fun rememberBrushedSteelGrainBrush(): ShaderBrush {
 }
 
 /**
- * Global full-screen luxury clear-coated automotive 3K carbon-fiber background shared across every
- * screen in the app. Edge-to-edge rigid glossy-satin composite panel with subtle studio sheen and
- * zero coarse grid/fabric appearance.
+ * Global full-screen dark smoked-gloss automotive 2x2 twill carbon-fiber background shared across
+ * every screen in the app. Calibrated to VexFin's deep obsidian and brushed-steel identity so
+ * glossy lacquer highlights stay rich and understated while cards and typography pop effortlessly.
  */
 @Composable
 fun CarbonFiberBackground(
@@ -184,14 +180,14 @@ fun CarbonFiberBackground(
     val carbonImage = remember(context) {
         LuxuryCarbonTextureCache.getFullBackdrop(context).asImageBitmap()
     }
-    // Subtle satin clearcoat contrast polish preserving deep luxury gunmetal carbon tones
+    // Smoked-obsidian automotive lacquer calibration: preserves glossy twill relief without glare
     val clearcoatFilter = remember {
         ColorFilter.colorMatrix(
             ColorMatrix(
                 floatArrayOf(
-                    1.08f, 0f, 0f, 0f, -6f,
-                    0f, 1.09f, 0f, 0f, -5f,
-                    0f, 0f, 1.12f, 0f, -4f,
+                    0.82f, 0f, 0f, 0f, -6f,
+                    0f, 0.85f, 0f, 0f, -5f,
+                    0f, 0f, 0.90f, 0f, -3f,
                     0f, 0f, 0f, 1f, 0f
                 )
             )
@@ -199,7 +195,7 @@ fun CarbonFiberBackground(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. Edge-to-edge photorealistic clear-coated 3K supercar carbon composite
+        // 1. Edge-to-edge photorealistic dark smoked-gloss supercar 2x2 twill carbon composite
         Image(
             bitmap = carbonImage,
             contentDescription = null,
@@ -208,18 +204,26 @@ fun CarbonFiberBackground(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Subtle smooth satin epoxy clearcoat diagonal sheen (no black backdrop wash)
+        // 2. Refined dark smoked-clearcoat lacquer sheen & perimeter depth glaze for UI contrast
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Subtle cool-gunmetal automotive clearcoat reflection gliding diagonally
             drawRect(
                 brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0x14DCE8FA),
-                        Color.Transparent,
-                        Color(0x09C2D2E8),
-                        Color.Transparent
-                    ),
+                    0.00f to Color(0x0EC8DCFA),
+                    0.30f to Color.Transparent,
+                    0.62f to Color(0x08B8D0F0),
+                    1.00f to Color(0x2E04060A),
                     start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height * 0.85f)
+                    end = Offset(size.width, size.height)
+                )
+            )
+            // Soft top & bottom obsidian vignette for seamless header and bottom navigation framing
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.00f to Color(0x3C05070B),
+                    0.18f to Color.Transparent,
+                    0.82f to Color.Transparent,
+                    1.00f to Color(0x4C05070B)
                 )
             )
         }

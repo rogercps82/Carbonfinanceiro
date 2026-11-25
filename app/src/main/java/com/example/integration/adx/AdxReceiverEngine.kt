@@ -459,6 +459,7 @@ class AdxReceiverEngine(
                 existingMappings = existingMappings,
                 existingPeriods = existingPeriods,
                 existingTransactions = existingTransactions,
+                existingVehicleEvents = existingVehicleEvents,
                 existingReimbursements = existingReimbursements,
                 conflictsToPersist = conflictsToPersist
             )
@@ -512,7 +513,57 @@ class AdxReceiverEngine(
 
         if (!dryRun) {
             runInTransaction {
-                conflictsToPersist.forEach { adxReceiverDao.upsertConflict(it) }
+                val newlyPersistedConflictIds = hashSetOf<String>()
+                for (conflict in conflictsToPersist) {
+                    val alreadyOpen = adxReceiverDao.getUnresolvedConflictsForSyncUuid(conflict.syncUuid)
+                        .any { it.packageId == conflict.packageId && it.conflictCode == conflict.conflictCode }
+                    if (!alreadyOpen) {
+                        adxReceiverDao.upsertConflict(conflict)
+                        newlyPersistedConflictIds.add(conflict.id)
+                    }
+                }
+
+                // Resolve prior OPEN / PENDING_MANUAL conflicts ONLY after verified item acceptance, update,
+                // or confirmed idempotency proving the record/tombstone is already applied locally.
+                // Never delete conflicts and never overwrite the original conflict reason.
+                for (conf in orderedConfirmations) {
+                    val isProvenResolved = when (conf.outcome) {
+                        AdxReceiptItemOutcomeV1.ACCEPTED -> true
+                        AdxReceiptItemOutcomeV1.DUPLICATE -> {
+                            val currentMap = existingMappings[conf.syncUuid]
+                            if (conf.isTombstone) {
+                                currentMap != null && currentMap.isDeleted
+                            } else {
+                                currentMap != null && !currentMap.isDeleted &&
+                                    currentMap.contentDigest == conf.contentDigest
+                            }
+                        }
+                        else -> false
+                    }
+                    if (!isProvenResolved) continue
+
+                    val unresolved = adxReceiverDao.getUnresolvedConflictsForSyncUuid(conf.syncUuid)
+                    for (openConflict in unresolved) {
+                        if (openConflict.id in newlyPersistedConflictIds) continue
+                        val isTombstoneConflict = openConflict.conflictCode == "CLOSED_PERIOD_TOMBSTONE_CONFLICT"
+                        if (isTombstoneConflict != conf.isTombstone) continue
+
+                        adxReceiverDao.upsertConflict(
+                            openConflict.copy(resolutionStatus = "RESOLVED")
+                        )
+                        auditLogDao.insert(
+                            AuditLogEntity(
+                                entityType = "ADX_CONFLICT",
+                                entityId = openConflict.id,
+                                action = "RESOLVED",
+                                summary = "Conflito ADX ${openConflict.conflictCode} (syncUuid=${openConflict.syncUuid}) resolvido após confirmação ${conf.outcome.name} no pacote ${pkg.manifest.packageId}. Motivo original: ${openConflict.reason}",
+                                actor = pkg.manifest.sourceApp,
+                                timestampMillis = now
+                            )
+                        )
+                    }
+                }
+
                 adxReceiverDao.upsertPackageHistory(
                     AdxPackageHistoryEntity(
                         packageId = pkg.manifest.packageId,
@@ -642,80 +693,168 @@ class AdxReceiverEngine(
         // 3. Closed/reconciled period protection for dated financial events, payments, audits, and existing linked transactions
         val eventDateMillis = extractEventDateMillis(payload, now)
         if (record.entityType !in setOf("vehicles", "km_rate_configs", "maintenance_plans", "toll_import_batches")) {
-            val datesToProtect = linkedSetOf(eventDateMillis)
-            extractReceivedAtMillis(payload, null)?.let { datesToProtect.add(it) }
-            (payload.longOrNull("changedAt") ?: payload.longOrNull("changed_at"))?.let { datesToProtect.add(it) }
-            extractDueDateMillisOrNull(payload)?.let { dueMs ->
-                val inferredStatus = parseStatus(payload, TransactionStatus.PLANNED)
-                if (inferredStatus != TransactionStatus.SETTLED) {
-                    datesToProtect.add(dueMs)
+            val revenueGuardDecision = if (record.entityType == "revenue_entries") {
+                evaluateRevenueEntryPeriodGuard(
+                    record = record,
+                    prior = prior,
+                    eventDateMillis = eventDateMillis,
+                    incomingByUuid = incomingByUuid,
+                    existingMappings = existingMappings,
+                    existingPeriods = existingPeriods,
+                    existingVehicles = existingVehicles,
+                    existingTransactions = existingTransactions,
+                    existingVehicleEvents = existingVehicleEvents,
+                    existingReimbursements = existingReimbursements,
+                    revenueKmTripMap = revenueKmTripMap,
+                    revenueDerivedTripMap = revenueDerivedTripMap,
+                    tripAssociatedTollsMap = tripAssociatedTollsMap,
+                    revenueDirectTollMap = revenueDirectTollMap,
+                    tripKmRateConfigMap = tripKmRateConfigMap,
+                    revenueKmRateConfigMap = revenueKmRateConfigMap
+                )
+            } else {
+                null
+            }
+
+            if (revenueGuardDecision is RevenuePeriodGuardDecision.Conflict) {
+                conflictsToPersist.add(
+                    AdxConflictEntity(
+                        packageId = pkg.manifest.packageId,
+                        changeId = record.changeId,
+                        syncUuid = record.syncUuid,
+                        entityType = record.entityType,
+                        conflictCode = "CLOSED_PERIOD_CONFLICT",
+                        reason = revenueGuardDecision.reason,
+                        resolutionStatus = "OPEN",
+                        createdAtMillis = now
+                    )
+                )
+                return AdxReceiptItemConfirmationV1(
+                    syncUuid = record.syncUuid,
+                    entityType = record.entityType,
+                    changeId = record.changeId,
+                    changeSequence = record.changeSequence,
+                    contentDigest = record.contentDigest,
+                    outcome = AdxReceiptItemOutcomeV1.CONFLICT,
+                    reason = revenueGuardDecision.reason,
+                    localEntityId = prior?.localEntityId
+                )
+            }
+
+            if (revenueGuardDecision !is RevenuePeriodGuardDecision.Allowed) {
+                val datesToProtect = linkedSetOf(eventDateMillis)
+                extractReceivedAtMillis(payload, null)?.let { datesToProtect.add(it) }
+                (payload.longOrNull("changedAt") ?: payload.longOrNull("changed_at"))?.let { datesToProtect.add(it) }
+                extractDueDateMillisOrNull(payload)?.let { dueMs ->
+                    val inferredStatus = parseStatus(payload, TransactionStatus.PLANNED)
+                    if (inferredStatus != TransactionStatus.SETTLED) {
+                        datesToProtect.add(dueMs)
+                    }
                 }
-            }
-            if (prior != null) {
-                val priorTx = existingTransactions[prior.localEntityId]
-                    ?: prior.secondaryLocalId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
-                    ?: if (prior.localTable == "reimbursements") {
-                        val r = existingReimbursements[prior.localEntityId] ?: reimbursementDao.getById(prior.localEntityId)
-                        r?.linkedCashFlowTransactionId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
-                    } else null
-                priorTx?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
-            }
-            if (record.entityType == "trip_entries") {
-                val reimbObj = extractNestedKmReimbursementObject(payload)
-                extractReceivedAtMillis(payload, reimbObj)?.let { datesToProtect.add(it) }
-                val priorReimbId = prior?.secondaryLocalId ?: "reimb_adx_${record.syncUuid}"
-                val priorReimb = existingReimbursements[priorReimbId] ?: reimbursementDao.getById(priorReimbId)
-                val existingTxId = priorReimb?.linkedCashFlowTransactionId ?: "tx_km_reimb_${record.syncUuid}"
-                val existingLinkedTx = existingTransactions[existingTxId] ?: transactionDao.getById(existingTxId)
-                existingLinkedTx?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
-            }
-            if (record.entityType == "revenue_payments") {
-                val targetRevUuids = collectPaymentTargetRevenueUuids(payload, paymentToRevenuesMap[record.syncUuid])
-                for (revUuid in targetRevUuids) {
-                    val parentMap = existingMappings[revUuid]
-                    if (parentMap != null) {
-                        if (parentMap.localTable == "reimbursements") {
-                            val r = existingReimbursements[parentMap.localEntityId] ?: reimbursementDao.getById(parentMap.localEntityId)
-                            r?.vehicleEventId?.let { evId -> existingVehicleEvents[evId]?.eventDateMillis?.let { datesToProtect.add(it) } }
-                            r?.linkedCashFlowTransactionId?.let { txId ->
-                                val t = existingTransactions[txId] ?: transactionDao.getById(txId)
-                                t?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
-                            }
-                        } else if (parentMap.localTable == "transactions") {
-                            val t = existingTransactions[parentMap.localEntityId] ?: transactionDao.getById(parentMap.localEntityId)
-                            t?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                if (prior != null) {
+                    val priorTx = existingTransactions[prior.localEntityId]
+                        ?: prior.secondaryLocalId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
+                    priorTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                        ?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                    if (prior.localTable == "vehicle_events") {
+                        val priorEv = existingVehicleEvents[prior.localEntityId] ?: vehicleDao.getEventById(prior.localEntityId)
+                        priorEv?.let { datesToProtect.add(it.eventDateMillis) }
+                    }
+                    if (prior.localTable == "reimbursements") {
+                        val priorReimb = existingReimbursements[prior.localEntityId] ?: reimbursementDao.getById(prior.localEntityId)
+                        getActiveReimbursementTransactions(
+                            reimbId = prior.localEntityId,
+                            existingTransactions = existingTransactions,
+                            fallbackLinkedTxId = priorReimb?.linkedCashFlowTransactionId
+                        ).forEach { tx ->
+                            datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
                         }
                     }
                 }
-            }
-            for (targetDate in datesToProtect) {
-                val guard = FinancialRulesEngine.checkPeriodProtection(
-                    targetDateMillis = targetDate,
-                    periods = existingPeriods,
-                    manualOverrideApproved = false
-                )
-                if (guard is PeriodGuardResult.RequiresManualResolution) {
-                    conflictsToPersist.add(
-                        AdxConflictEntity(
-                            packageId = pkg.manifest.packageId,
-                            changeId = record.changeId,
+                if (record.entityType == "trip_entries") {
+                    val reimbObj = extractNestedKmReimbursementObject(payload)
+                    extractReceivedAtMillis(payload, reimbObj)?.let { datesToProtect.add(it) }
+                    val priorEventId = prior?.localEntityId ?: "ev_adx_${record.syncUuid}"
+                    val priorEvent = existingVehicleEvents[priorEventId] ?: vehicleDao.getEventById(priorEventId)
+                    priorEvent?.let { datesToProtect.add(it.eventDateMillis) }
+                    val priorReimbId = prior?.secondaryLocalId ?: "reimb_adx_${record.syncUuid}"
+                    val priorReimb = existingReimbursements[priorReimbId] ?: reimbursementDao.getById(priorReimbId)
+                    getActiveReimbursementTransactions(
+                        reimbId = priorReimbId,
+                        existingTransactions = existingTransactions,
+                        fallbackLinkedTxId = priorReimb?.linkedCashFlowTransactionId
+                    ).forEach { tx ->
+                        datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+                    }
+                    val headerTx = existingTransactions["tx_km_reimb_${record.syncUuid}"]
+                        ?: transactionDao.getById("tx_km_reimb_${record.syncUuid}")
+                    headerTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                        ?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                }
+                if (record.entityType == "toll_reimbursement_history") {
+                    val reimbId = prior?.localEntityId ?: "reimb_adx_${record.syncUuid}"
+                    val priorReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
+                    getActiveReimbursementTransactions(
+                        reimbId = reimbId,
+                        existingTransactions = existingTransactions,
+                        fallbackLinkedTxId = priorReimb?.linkedCashFlowTransactionId
+                    ).forEach { tx ->
+                        datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+                    }
+                    val headerTx = existingTransactions["tx_reimb_${record.syncUuid}"]
+                        ?: transactionDao.getById("tx_reimb_${record.syncUuid}")
+                    headerTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                        ?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                }
+                if (record.entityType == "revenue_payments") {
+                    val targetRevUuids = collectPaymentTargetRevenueUuids(payload, paymentToRevenuesMap[record.syncUuid])
+                    for (revUuid in targetRevUuids) {
+                        val parentMap = existingMappings[revUuid]
+                        if (parentMap != null) {
+                            if (parentMap.localTable == "reimbursements") {
+                                // Protect THIS payment's own existing cash-flow transaction if it is being updated,
+                                // without blocking a legitimate new receipt in an OPEN month solely because the
+                                // original vehicle event or an earlier partial payment occurred in a prior CLOSED month.
+                                val ownPaymentTxId = "tx_reimb_pay_${record.syncUuid}_${revUuid}"
+                                val ownPaymentTx = existingTransactions[ownPaymentTxId] ?: transactionDao.getById(ownPaymentTxId)
+                                ownPaymentTx?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                            } else if (parentMap.localTable == "transactions") {
+                                val t = existingTransactions[parentMap.localEntityId] ?: transactionDao.getById(parentMap.localEntityId)
+                                t?.let { datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(it)) }
+                            }
+                        }
+                    }
+                }
+                for (targetDate in datesToProtect) {
+                    val guard = FinancialRulesEngine.checkPeriodProtection(
+                        targetDateMillis = targetDate,
+                        periods = existingPeriods,
+                        manualOverrideApproved = false
+                    )
+                    if (guard is PeriodGuardResult.RequiresManualResolution) {
+                        conflictsToPersist.add(
+                            AdxConflictEntity(
+                                packageId = pkg.manifest.packageId,
+                                changeId = record.changeId,
+                                syncUuid = record.syncUuid,
+                                entityType = record.entityType,
+                                conflictCode = "CLOSED_PERIOD_CONFLICT",
+                                reason = guard.reason,
+                                resolutionStatus = "OPEN",
+                                createdAtMillis = now
+                            )
+                        )
+                        return AdxReceiptItemConfirmationV1(
                             syncUuid = record.syncUuid,
                             entityType = record.entityType,
-                            conflictCode = "CLOSED_PERIOD_CONFLICT",
+                            changeId = record.changeId,
+                            changeSequence = record.changeSequence,
+                            contentDigest = record.contentDigest,
+                            outcome = AdxReceiptItemOutcomeV1.CONFLICT,
                             reason = guard.reason,
-                            createdAtMillis = now
+                            localEntityId = prior?.localEntityId
                         )
-                    )
-                    return AdxReceiptItemConfirmationV1(
-                        syncUuid = record.syncUuid,
-                        entityType = record.entityType,
-                        changeId = record.changeId,
-                        changeSequence = record.changeSequence,
-                        contentDigest = record.contentDigest,
-                        outcome = AdxReceiptItemOutcomeV1.CONFLICT,
-                        reason = guard.reason,
-                        localEntityId = prior?.localEntityId
-                    )
+                    }
                 }
             }
         }
@@ -1203,6 +1342,7 @@ class AdxReceiverEngine(
                             entityType = record.entityType,
                             conflictCode = "AMBIGUOUS_MIRROR_CONFLICT",
                             reason = reason,
+                            resolutionStatus = "OPEN",
                             createdAtMillis = now
                         )
                     )
@@ -1256,6 +1396,7 @@ class AdxReceiverEngine(
                                 entityType = record.entityType,
                                 conflictCode = "MIRROR_TARGET_UNRESOLVED",
                                 reason = reason,
+                                resolutionStatus = "OPEN",
                                 createdAtMillis = now
                             )
                         )
@@ -1396,22 +1537,85 @@ class AdxReceiverEngine(
 
                 // Rule: PERSONAL trips NEVER generate reimbursement or income
                 if (tripMode == TripMode.PERSONAL) {
-                    val existingLinkedTxId = existingReimb?.linkedCashFlowTransactionId ?: "tx_km_reimb_${record.syncUuid}"
-                    val existingLinkedTx = existingTransactions[existingLinkedTxId] ?: transactionDao.getById(existingLinkedTxId)
-                    val cancelledTx = existingLinkedTx?.takeIf { it.status != TransactionStatus.CANCELLED }?.copy(
-                        status = TransactionStatus.CANCELLED,
-                        effectiveAmountCents = 0L,
+                    val txsToCancelMap = linkedMapOf<String, TransactionEntity>()
+                    if (existingReimb != null) {
+                        getAllReimbursementTransactions(existingReimb.id, existingTransactions)
+                            .filter { it.reimbursementId == existingReimb.id && it.status != TransactionStatus.CANCELLED }
+                            .forEach { txsToCancelMap[it.id] = it }
+                        existingReimb.linkedCashFlowTransactionId?.let { legacyId ->
+                            val legacyTx = existingTransactions[legacyId] ?: transactionDao.getById(legacyId)
+                            if (legacyTx != null &&
+                                legacyTx.status != TransactionStatus.CANCELLED &&
+                                (legacyTx.reimbursementId == null || legacyTx.reimbursementId == existingReimb.id)
+                            ) {
+                                txsToCancelMap[legacyTx.id] = legacyTx
+                            }
+                        }
+                    }
+                    val headerTxId = "tx_km_reimb_${record.syncUuid}"
+                    val headerTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
+                    if (headerTx != null &&
+                        headerTx.status != TransactionStatus.CANCELLED &&
+                        (headerTx.reimbursementId == null || headerTx.reimbursementId == reimbIdCandidate)
+                    ) {
+                        txsToCancelMap[headerTx.id] = headerTx
+                    }
+                    val cancelledTxs = txsToCancelMap.values.map { tx ->
+                        tx.copy(
+                            status = TransactionStatus.CANCELLED,
+                            effectiveAmountCents = 0L,
+                            syncVersion = maxOf(tx.syncVersion, record.recordVersion.toInt()),
+                            updatedAtMillis = now
+                        )
+                    }
+                    val clearedReimb = existingReimb?.copy(
+                        description = "Reembolso KM (PERSONAL - cancelado): $routeLabel",
+                        distanceKm = 0.0,
+                        amountDueCents = 0L,
+                        amountRequestedCents = 0L,
+                        amountReceivedCents = 0L,
+                        status = FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = 0L,
+                            amountRequestedCents = 0L,
+                            amountReceivedCents = 0L
+                        ),
+                        linkedCashFlowTransactionId = null,
                         updatedAtMillis = now
                     )
+                    val clearedReimbMappings = if (existingReimb != null) {
+                        existingMappings.values
+                            .filter {
+                                it.localTable == "reimbursements" &&
+                                    it.localEntityId == existingReimb.id &&
+                                    it.entityType != "revenue_payments"
+                            }
+                            .map { parentMap ->
+                                parentMap.copy(
+                                    secondaryLocalId = null,
+                                    metadataJson = mergeMetadataFields(
+                                        parentMap.metadataJson,
+                                        mapOf(
+                                            "_vexfin_header_received_cents" to AdxJsonValue.Num("0"),
+                                            "_vexfin_payment_contributions" to encodePaymentContributions(emptyMap())
+                                        )
+                                    ),
+                                    updatedAtMillis = now
+                                )
+                            }
+                    } else emptyList()
                     val mapping = buildMapping("vehicle_events", event.id, null)
                     commitAtomic(dryRun) {
                         vehicleDao.upsertEvent(event)
-                        cancelledTx?.let { transactionDao.upsert(it) }
+                        cancelledTxs.forEach { transactionDao.upsert(it) }
+                        clearedReimb?.let { reimbursementDao.upsert(it) }
+                        clearedReimbMappings.forEach { adxReceiverDao.upsertMapping(it) }
                         adxReceiverDao.upsertMapping(mapping)
                         recordLegacyImportLog(pkg, record, event.id)
                     }
                     existingVehicleEvents[event.id] = event
-                    cancelledTx?.let { existingTransactions[it.id] = it }
+                    cancelledTxs.forEach { existingTransactions[it.id] = it }
+                    clearedReimb?.let { existingReimbursements[it.id] = it }
+                    clearedReimbMappings.forEach { existingMappings[it.syncUuid] = it }
                     existingMappings[record.syncUuid] = mapping
                     return acceptedItem(record, event.id, "Viagem MODO PESSOAL importada (sem geração de reembolso).")
                 }
@@ -1576,7 +1780,7 @@ class AdxReceiverEngine(
                     receivedAtMillis != null
 
                 // Resolve exact received amount: ONLY explicitly received value (or full due on RECEIVED status) becomes cash inflow
-                val finalReceivedCents = when {
+                val headerDeclaredReceivedCents = when {
                     explicitReceivedCents != null -> explicitReceivedCents
                     rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> amountDueCents
                     rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") -> {
@@ -1586,19 +1790,35 @@ class AdxReceiverEngine(
                     hasExplicitReimbursementLifecycle -> 0L
                     else -> existingReimb?.amountReceivedCents ?: 0L
                 }
-                if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") && finalReceivedCents <= 0L) {
+                if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") && headerDeclaredReceivedCents <= 0L) {
                     return rejectedItem(record, "Reembolso KM parcial exige valor recebido maior que zero.")
                 }
 
+                // 1:N integrity: ALWAYS use deterministic header tx ID, NEVER overwrite individual
+                // revenue_payments (tx_reimb_pay_*) or manual local receipts.
+                val headerTxId = "tx_km_reimb_${record.syncUuid}"
+                val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
+                val activeNonHeaderTxs = getActiveNonHeaderReimbursementTransactions(
+                    reimbId = reimbIdCandidate,
+                    headerTxId = headerTxId,
+                    existingTransactions = existingTransactions
+                )
+                val activeNonHeaderSum = activeNonHeaderTxs.sumOf { it.effectiveAmountCents }
+                val headerResidualCents = (headerDeclaredReceivedCents - activeNonHeaderSum).coerceAtLeast(0L)
+                val finalReceivedCents = activeNonHeaderSum + headerResidualCents
+
                 // Resolve requested amount
-                val finalRequestedCents = when {
-                    explicitRequestedCents != null -> maxOf(explicitRequestedCents, finalReceivedCents)
-                    rawStatus in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountDueCents, finalReceivedCents)
-                    rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountDueCents, finalReceivedCents)
-                    rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, finalReceivedCents)
-                    rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO") -> 0L
-                    else -> existingReimb?.amountRequestedCents ?: 0L
-                }
+                val finalRequestedCents = maxOf(
+                    when {
+                        explicitRequestedCents != null -> maxOf(explicitRequestedCents, finalReceivedCents)
+                        rawStatus in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountDueCents, finalReceivedCents)
+                        rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountDueCents, finalReceivedCents)
+                        rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") -> maxOf(existingReimb?.amountRequestedCents ?: 0L, finalReceivedCents)
+                        rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO") -> 0L
+                        else -> existingReimb?.amountRequestedCents ?: 0L
+                    },
+                    finalReceivedCents
+                )
 
                 val hasReimbursement = amountDueCents > 0L || finalRequestedCents > 0L || finalReceivedCents > 0L
                 val reimbId = if (hasReimbursement) reimbIdCandidate else null
@@ -1608,30 +1828,28 @@ class AdxReceiverEngine(
                     amountReceivedCents = finalReceivedCents
                 )
 
-                // CRITICAL FINANCIAL RULE:
-                // ONLY actually received amount (> 0) creates/updates a SINGLE TransactionType.INCOME tied to trip_entries.syncUuid!
-                val deterministicTxId = existingReimb?.linkedCashFlowTransactionId ?: "tx_km_reimb_${record.syncUuid}"
-                val existingLinkedTx = existingTransactions[deterministicTxId] ?: transactionDao.getById(deterministicTxId)
                 val linkedIncomeTx: TransactionEntity? = when {
-                    reimbId != null && finalReceivedCents > 0L -> {
-                        val effectiveReceiveDate = receivedAtMillis ?: eventDateMillis
-                        val txStatus = if (finalReceivedCents >= amountDueCents && amountDueCents > 0L) {
+                    reimbId != null && headerResidualCents > 0L -> {
+                        val effectiveReceiveDate = receivedAtMillis
+                            ?: existingHeaderTx?.settlementDateMillis
+                            ?: eventDateMillis
+                        val txStatus = if (activeNonHeaderSum > 0L || (finalReceivedCents >= amountDueCents && amountDueCents > 0L)) {
                             TransactionStatus.SETTLED
                         } else {
                             TransactionStatus.PARTIALLY_SETTLED
                         }
-                        val txPlannedCents = maxOf(amountDueCents, finalReceivedCents)
+                        val txPlannedCents = if (activeNonHeaderSum == 0L) maxOf(amountDueCents, headerResidualCents) else headerResidualCents
                         val noteParts = mutableListOf("Reembolso KM ADX • Viagem ${record.syncUuid}")
                         if (kmRateConfigUuid != null) noteParts.add("TaxaCfg $kmRateConfigUuid")
                         if (linkedFinancialEntryUuid != null) noteParts.add("RefFin $linkedFinancialEntryUuid")
                         TransactionEntity(
-                            id = deterministicTxId,
+                            id = headerTxId,
                             title = "Reembolso KM: $routeLabel",
                             notes = noteParts.joinToString(" • "),
                             type = TransactionType.INCOME,
                             status = txStatus,
                             plannedAmountCents = txPlannedCents,
-                            effectiveAmountCents = finalReceivedCents,
+                            effectiveAmountCents = headerResidualCents,
                             competencyDateMillis = effectiveReceiveDate,
                             dueDateMillis = effectiveReceiveDate,
                             settlementDateMillis = effectiveReceiveDate,
@@ -1646,9 +1864,9 @@ class AdxReceiverEngine(
                             updatedAtMillis = now
                         )
                     }
-                    // If a previously received amount was corrected back to 0, cancel the linked income without duplicating
-                    existingLinkedTx != null && existingLinkedTx.status != TransactionStatus.CANCELLED -> {
-                        existingLinkedTx.copy(
+                    // Cancel ONLY the deterministic header tx when header residual drops to 0; preserve valid individual installments!
+                    existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED -> {
+                        existingHeaderTx.copy(
                             status = TransactionStatus.CANCELLED,
                             effectiveAmountCents = 0L,
                             syncVersion = record.recordVersion.toInt(),
@@ -1658,7 +1876,10 @@ class AdxReceiverEngine(
                     else -> null
                 }
 
-                val activeLinkedTxId = if (finalReceivedCents > 0L && linkedIncomeTx != null) linkedIncomeTx.id else null
+                val postActiveTxs = activeNonHeaderTxs + listOfNotNull(
+                    linkedIncomeTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                )
+                val activeLinkedTxId = selectLatestActiveReimbursementTxId(postActiveTxs)
                 val reimbursement = if (reimbId != null) {
                     ReimbursementEntity(
                         id = reimbId,
@@ -1834,7 +2055,7 @@ class AdxReceiverEngine(
                         ?: tripPayload?.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
                         ?: tripKmRateConfigMap[linkedKmTripUuid]
 
-                    val explicitRevRateCents = parseKmRateCents(p)
+                    val explicitRevRateCents = parseExplicitKmRateOnlyCents(p)
                     if (explicitRevRateCents != null && explicitRevRateCents < 0L) {
                         return rejectedItem(record, "Taxa por km negativa inválida em revenue_entries.")
                     }
@@ -1900,8 +2121,17 @@ class AdxReceiverEngine(
                     val priorHeaderReceived = extractLongFromMeta(prior?.metadataJson, "_vexfin_header_received_cents")
                     val hasStructuredPayTracking = existingPaymentContribs.isNotEmpty() || priorHeaderReceived != null
 
+                    val headerTxId = "tx_km_reimb_$linkedKmTripUuid"
+                    val activeNonHeaderTxs = getActiveNonHeaderReimbursementTransactions(
+                        reimbId = reimbIdCandidate,
+                        headerTxId = headerTxId,
+                        existingTransactions = existingTransactions
+                    )
+                    val activeNonHeaderTransactionsSum = activeNonHeaderTxs.sumOf { it.effectiveAmountCents }
+                    val effectiveExistingContributions = maxOf(paymentContribsSum, activeNonHeaderTransactionsSum)
+
                     if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
-                        (explicitReceivedCents ?: paymentContribsSum.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                        (explicitReceivedCents ?: effectiveExistingContributions.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
                     ) {
                         return rejectedItem(record, "Reembolso KM parcial exige valor recebido maior que zero.")
                     }
@@ -1912,11 +2142,11 @@ class AdxReceiverEngine(
                         rawStatus in setOf("ESTIMATED", "ESTIMADO", "PENDING_DUE", "PENDING", "PENDENTE", "DUE", "DEVIDO", "REQUESTED", "SOLICITADO") -> 0L
                         else -> priorHeaderReceived ?: 0L
                     }
-                    // Anti-double-counting: headerReceived + recorded revenue_payments NEVER sum twice!
+                    // Anti-double-counting: headerReceived + recorded revenue_payments / manual local receipts NEVER sum twice!
                     val amountReceivedCents = when {
                         hasStructuredPayTracking || explicitReceivedCents != null || rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
-                            maxOf(headerReceivedCents, paymentContribsSum)
-                        else -> maxOf(headerReceivedCents, existingReimb?.amountReceivedCents ?: 0L)
+                            maxOf(headerReceivedCents, effectiveExistingContributions)
+                        else -> maxOf(headerReceivedCents, effectiveExistingContributions, existingReimb?.amountReceivedCents ?: 0L)
                     }
 
                     val amountRequestedCents = when {
@@ -1931,29 +2161,27 @@ class AdxReceiverEngine(
                         amountReceivedCents = amountReceivedCents
                     )
 
-                    val deterministicTxId = existingReimb?.linkedCashFlowTransactionId
-                        ?: prior?.secondaryLocalId
-                        ?: "tx_km_reimb_$linkedKmTripUuid"
-                    val existingLinkedTx = existingTransactions[deterministicTxId] ?: transactionDao.getById(deterministicTxId)
+                    val headerResidualCents = (amountReceivedCents - effectiveExistingContributions).coerceAtLeast(0L)
+                    val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
 
                     val linkedIncomeTx: TransactionEntity? = when {
-                        amountReceivedCents > 0L -> {
+                        headerResidualCents > 0L -> {
                             val effectiveReceiveDate = extractReceivedAtMillis(p, null)
-                                ?: existingLinkedTx?.settlementDateMillis
+                                ?: existingHeaderTx?.settlementDateMillis
                                 ?: eventDateMillis
-                            val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
+                            val txStatus = if (effectiveExistingContributions > 0L || (amountReceivedCents >= amountDueCents && amountDueCents > 0L)) {
                                 TransactionStatus.SETTLED
                             } else {
                                 TransactionStatus.PARTIALLY_SETTLED
                             }
                             TransactionEntity(
-                                id = deterministicTxId,
+                                id = headerTxId,
                                 title = description,
                                 notes = "Reembolso KM ADX • Receita ${record.syncUuid} • Viagem $linkedKmTripUuid",
                                 type = TransactionType.INCOME,
                                 status = txStatus,
-                                plannedAmountCents = maxOf(amountDueCents, amountReceivedCents),
-                                effectiveAmountCents = amountReceivedCents,
+                                plannedAmountCents = if (effectiveExistingContributions == 0L) maxOf(amountDueCents, headerResidualCents) else headerResidualCents,
+                                effectiveAmountCents = headerResidualCents,
                                 competencyDateMillis = effectiveReceiveDate,
                                 dueDateMillis = effectiveReceiveDate,
                                 settlementDateMillis = effectiveReceiveDate,
@@ -1968,8 +2196,8 @@ class AdxReceiverEngine(
                                 updatedAtMillis = now
                             )
                         }
-                        existingLinkedTx != null && existingLinkedTx.status != TransactionStatus.CANCELLED -> {
-                            existingLinkedTx.copy(
+                        existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED -> {
+                            existingHeaderTx.copy(
                                 status = TransactionStatus.CANCELLED,
                                 effectiveAmountCents = 0L,
                                 syncVersion = record.recordVersion.toInt(),
@@ -1978,6 +2206,11 @@ class AdxReceiverEngine(
                         }
                         else -> null
                     }
+
+                    val postActiveTxs = activeNonHeaderTxs + listOfNotNull(
+                        linkedIncomeTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                    )
+                    val resolvedLinkedTxId = selectLatestActiveReimbursementTxId(postActiveTxs)
 
                     val reimbursement = (existingReimb ?: ReimbursementEntity(
                         id = reimbIdCandidate,
@@ -1990,7 +2223,7 @@ class AdxReceiverEngine(
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
                         status = effectiveStatus,
-                        linkedCashFlowTransactionId = if (amountReceivedCents > 0L) linkedIncomeTx?.id else null,
+                        linkedCashFlowTransactionId = resolvedLinkedTxId,
                         createdAtMillis = now,
                         updatedAtMillis = now
                     )).copy(
@@ -2002,7 +2235,7 @@ class AdxReceiverEngine(
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
                         status = effectiveStatus,
-                        linkedCashFlowTransactionId = if (amountReceivedCents > 0L) linkedIncomeTx?.id else null,
+                        linkedCashFlowTransactionId = resolvedLinkedTxId,
                         updatedAtMillis = now
                     )
 
@@ -2011,7 +2244,7 @@ class AdxReceiverEngine(
                         "_vexfin_header_received_cents" to AdxJsonValue.Num(headerReceivedCents.toString()),
                         "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs)
                     )
-                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id).copy(
+                    val mapping = buildMapping("reimbursements", reimbursement.id, resolvedLinkedTxId).copy(
                         metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
                     )
                     commitAtomic(dryRun) {
@@ -2096,8 +2329,17 @@ class AdxReceiverEngine(
                     val priorHeaderReceived = extractLongFromMeta(prior?.metadataJson, "_vexfin_header_received_cents")
                     val hasStructuredPayTracking = existingPaymentContribs.isNotEmpty() || priorHeaderReceived != null
 
+                    val headerTxId = "tx_reimb_toll_${record.syncUuid}"
+                    val activeNonHeaderTxs = getActiveNonHeaderReimbursementTransactions(
+                        reimbId = reimbId,
+                        headerTxId = headerTxId,
+                        existingTransactions = existingTransactions
+                    )
+                    val activeNonHeaderTransactionsSum = activeNonHeaderTxs.sumOf { it.effectiveAmountCents }
+                    val effectiveExistingContributions = maxOf(paymentContribsSum, activeNonHeaderTransactionsSum)
+
                     if (rawStatus in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
-                        (explicitReceivedCents ?: paymentContribsSum.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
+                        (explicitReceivedCents ?: effectiveExistingContributions.takeIf { it > 0L } ?: existingReimb?.amountReceivedCents ?: 0L) <= 0L
                     ) {
                         return rejectedItem(record, "Reembolso de pedágio parcial exige valor recebido maior que zero.")
                     }
@@ -2110,8 +2352,8 @@ class AdxReceiverEngine(
                     }
                     val amountReceivedCents = when {
                         hasStructuredPayTracking || explicitReceivedCents != null || rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED") ->
-                            maxOf(headerReceivedCents, paymentContribsSum)
-                        else -> maxOf(headerReceivedCents, existingReimb?.amountReceivedCents ?: 0L)
+                            maxOf(headerReceivedCents, effectiveExistingContributions)
+                        else -> maxOf(headerReceivedCents, effectiveExistingContributions, existingReimb?.amountReceivedCents ?: 0L)
                     }
 
                     val amountRequestedCents = when {
@@ -2126,29 +2368,27 @@ class AdxReceiverEngine(
                         amountReceivedCents = amountReceivedCents
                     )
 
-                    val deterministicTxId = existingReimb?.linkedCashFlowTransactionId
-                        ?: prior?.secondaryLocalId
-                        ?: "tx_reimb_toll_${record.syncUuid}"
-                    val existingLinkedTx = existingTransactions[deterministicTxId] ?: transactionDao.getById(deterministicTxId)
+                    val headerResidualCents = (amountReceivedCents - effectiveExistingContributions).coerceAtLeast(0L)
+                    val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
 
                     val linkedIncomeTx: TransactionEntity? = when {
-                        amountReceivedCents > 0L -> {
+                        headerResidualCents > 0L -> {
                             val effectiveReceiveDate = extractReceivedAtMillis(p, null)
-                                ?: existingLinkedTx?.settlementDateMillis
+                                ?: existingHeaderTx?.settlementDateMillis
                                 ?: eventDateMillis
-                            val txStatus = if (amountReceivedCents >= amountDueCents && amountDueCents > 0L) {
+                            val txStatus = if (effectiveExistingContributions > 0L || (amountReceivedCents >= amountDueCents && amountDueCents > 0L)) {
                                 TransactionStatus.SETTLED
                             } else {
                                 TransactionStatus.PARTIALLY_SETTLED
                             }
                             TransactionEntity(
-                                id = deterministicTxId,
+                                id = headerTxId,
                                 title = description,
                                 notes = "Reembolso Pedágios ADX • Receita ${record.syncUuid} • Viagem ${linkedTollTripUuid.orEmpty()}",
                                 type = TransactionType.INCOME,
                                 status = txStatus,
-                                plannedAmountCents = maxOf(amountDueCents, amountReceivedCents),
-                                effectiveAmountCents = amountReceivedCents,
+                                plannedAmountCents = if (effectiveExistingContributions == 0L) maxOf(amountDueCents, headerResidualCents) else headerResidualCents,
+                                effectiveAmountCents = headerResidualCents,
                                 competencyDateMillis = effectiveReceiveDate,
                                 dueDateMillis = effectiveReceiveDate,
                                 settlementDateMillis = effectiveReceiveDate,
@@ -2163,8 +2403,8 @@ class AdxReceiverEngine(
                                 updatedAtMillis = now
                             )
                         }
-                        existingLinkedTx != null && existingLinkedTx.status != TransactionStatus.CANCELLED -> {
-                            existingLinkedTx.copy(
+                        existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED -> {
+                            existingHeaderTx.copy(
                                 status = TransactionStatus.CANCELLED,
                                 effectiveAmountCents = 0L,
                                 syncVersion = record.recordVersion.toInt(),
@@ -2174,7 +2414,12 @@ class AdxReceiverEngine(
                         else -> null
                     }
 
-                    val reimbursement = ReimbursementEntity(
+                    val postActiveTxs = activeNonHeaderTxs + listOfNotNull(
+                        linkedIncomeTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+                    )
+                    val resolvedLinkedTxId = selectLatestActiveReimbursementTxId(postActiveTxs)
+
+                    val reimbursement = (existingReimb ?: ReimbursementEntity(
                         id = reimbId,
                         vehicleId = vehicleId,
                         vehicleEventId = tripEventId,
@@ -2185,8 +2430,15 @@ class AdxReceiverEngine(
                         amountRequestedCents = amountRequestedCents,
                         amountReceivedCents = amountReceivedCents,
                         status = effectiveStatus,
-                        linkedCashFlowTransactionId = if (amountReceivedCents > 0L) linkedIncomeTx?.id else null,
-                        createdAtMillis = existingReimb?.createdAtMillis ?: now,
+                        linkedCashFlowTransactionId = resolvedLinkedTxId,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )).copy(
+                        amountDueCents = amountDueCents,
+                        amountRequestedCents = amountRequestedCents,
+                        amountReceivedCents = amountReceivedCents,
+                        status = effectiveStatus,
+                        linkedCashFlowTransactionId = resolvedLinkedTxId,
                         updatedAtMillis = now
                     )
 
@@ -2195,7 +2447,7 @@ class AdxReceiverEngine(
                         "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs),
                         "_vexfin_covered_tolls" to AdxJsonValue.Arr(associatedTolls.map { AdxJsonValue.Str(it) })
                     )
-                    val mapping = buildMapping("reimbursements", reimbursement.id, linkedIncomeTx?.id).copy(
+                    val mapping = buildMapping("reimbursements", reimbursement.id, resolvedLinkedTxId).copy(
                         metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
                     )
                     commitAtomic(dryRun) {
@@ -2328,6 +2580,7 @@ class AdxReceiverEngine(
                                 entityType = record.entityType,
                                 conflictCode = "CONSOLIDATED_PAYMENT_CONFLICT",
                                 reason = reason,
+                                resolutionStatus = "OPEN",
                                 createdAtMillis = now
                             )
                         )
@@ -2397,6 +2650,7 @@ class AdxReceiverEngine(
                                     entityType = record.entityType,
                                     conflictCode = "CONSOLIDATED_PAYMENT_CONFLICT",
                                     reason = reason,
+                                    resolutionStatus = "OPEN",
                                     createdAtMillis = now
                                 )
                             )
@@ -2456,24 +2710,20 @@ class AdxReceiverEngine(
                             amountReceivedCents = newReceived
                         )
 
-                        val txId = parentReimb.linkedCashFlowTransactionId
-                            ?: if (targetUuids.size == 1 && prior?.secondaryLocalId != null) prior.secondaryLocalId!! else "tx_reimb_pay_${revUuid}"
-                        val existingTx = existingTransactions[txId] ?: transactionDao.getById(txId)
-                        val linkedIncomeTx: TransactionEntity? = when {
-                            newReceived > 0L -> {
-                                val txStatus = if (newReceived >= parentReimb.amountDueCents && parentReimb.amountDueCents > 0L) {
-                                    TransactionStatus.SETTLED
-                                } else {
-                                    TransactionStatus.PARTIALLY_SETTLED
-                                }
+                        // Deterministic per-payment-per-reimbursement TransactionEntity so partial
+                        // payments across different months NEVER overwrite each other's date or amount.
+                        val paymentTxId = "tx_reimb_pay_${record.syncUuid}_${revUuid}"
+                        val existingPaymentTx = existingTransactions[paymentTxId] ?: transactionDao.getById(paymentTxId)
+                        val paymentTx: TransactionEntity? = when {
+                            allocCents > 0L -> {
                                 TransactionEntity(
-                                    id = txId,
+                                    id = paymentTxId,
                                     title = "Recebimento: ${parentReimb.description}",
                                     notes = "Pagamento de reembolso ADX • UUID ${record.syncUuid} • Pai $revUuid",
                                     type = TransactionType.INCOME,
-                                    status = txStatus,
-                                    plannedAmountCents = maxOf(parentReimb.amountDueCents, newReceived),
-                                    effectiveAmountCents = newReceived,
+                                    status = TransactionStatus.SETTLED,
+                                    plannedAmountCents = allocCents,
+                                    effectiveAmountCents = allocCents,
                                     competencyDateMillis = payDateMillis,
                                     dueDateMillis = payDateMillis,
                                     settlementDateMillis = payDateMillis,
@@ -2482,30 +2732,94 @@ class AdxReceiverEngine(
                                     vehicleId = parentReimb.vehicleId,
                                     reimbursementId = parentReimb.id,
                                     externalSource = ExternalSourceSystem.AUTOVEX_ADX,
-                                    externalRecordId = "${revUuid}:reimbursement_payment",
+                                    externalRecordId = "${record.syncUuid}:${revUuid}:reimbursement_payment",
                                     syncState = SyncState.SYNCED,
                                     syncVersion = record.recordVersion.toInt(),
                                     updatedAtMillis = now
                                 )
                             }
-                            existingTx != null && existingTx.status != TransactionStatus.CANCELLED -> {
-                                existingTx.copy(
+                            existingPaymentTx != null && existingPaymentTx.status != TransactionStatus.CANCELLED -> {
+                                existingPaymentTx.copy(
                                     status = TransactionStatus.CANCELLED,
                                     effectiveAmountCents = 0L,
+                                    syncVersion = record.recordVersion.toInt(),
                                     updatedAtMillis = now
                                 )
                             }
                             else -> null
                         }
+                        paymentTx?.let { txsToUpsert.add(it) }
+
+                        // Reconcile any legacy single-tx or header-only residual tx so total active cash-flow
+                        // inflows for this reimbursement ALWAYS equal newReceived with ZERO double-counting.
+                        val legacySingleTxId = "tx_reimb_pay_${revUuid}"
+                        val legacySingleTx = existingTransactions[legacySingleTxId] ?: transactionDao.getById(legacySingleTxId)
+                        if (legacySingleTx != null && legacySingleTx.status != TransactionStatus.CANCELLED) {
+                            txsToUpsert.add(
+                                legacySingleTx.copy(
+                                    status = TransactionStatus.CANCELLED,
+                                    effectiveAmountCents = 0L,
+                                    updatedAtMillis = now
+                                )
+                            )
+                        }
+                        val headerTxId = when {
+                            parentMap.entityType == "toll_reimbursement_history" -> "tx_reimb_${revUuid}"
+                            parentReimb.id.startsWith("reimb_toll_adx_") -> "tx_reimb_toll_${revUuid}"
+                            else -> parentReimb.vehicleEventId.removePrefix("ev_adx_")
+                                .takeIf { it.isNotBlank() }
+                                ?.let { "tx_km_reimb_$it" }
+                        }
+                        var adjustedHeaderTx: TransactionEntity? = null
+                        if (headerTxId != null) {
+                            val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
+                            if (existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED) {
+                                val headerResidual = ((priorHeader ?: 0L) - contribsSum).coerceAtLeast(0L)
+                                if (headerResidual == 0L) {
+                                    adjustedHeaderTx = existingHeaderTx.copy(
+                                        status = TransactionStatus.CANCELLED,
+                                        effectiveAmountCents = 0L,
+                                        updatedAtMillis = now
+                                    )
+                                    txsToUpsert.add(adjustedHeaderTx)
+                                } else if (headerResidual != existingHeaderTx.effectiveAmountCents) {
+                                    adjustedHeaderTx = existingHeaderTx.copy(
+                                        plannedAmountCents = headerResidual,
+                                        effectiveAmountCents = headerResidual,
+                                        updatedAtMillis = now
+                                    )
+                                    txsToUpsert.add(adjustedHeaderTx)
+                                }
+                            }
+                        }
+
+                        val postReimbTxMap = linkedMapOf<String, TransactionEntity>()
+                        getAllReimbursementTransactions(parentReimb.id, existingTransactions)
+                            .forEach { postReimbTxMap[it.id] = it }
+                        paymentTx?.let { postReimbTxMap[it.id] = it }
+                        if (legacySingleTx != null && legacySingleTx.status != TransactionStatus.CANCELLED) {
+                            postReimbTxMap[legacySingleTx.id] = legacySingleTx.copy(status = TransactionStatus.CANCELLED, effectiveAmountCents = 0L)
+                        }
+                        adjustedHeaderTx?.let { postReimbTxMap[it.id] = it }
+                        val activePostReimbTxs = postReimbTxMap.values.filter {
+                            it.type == TransactionType.INCOME && it.status != TransactionStatus.CANCELLED
+                        }
+                        val reconciledReceived = activePostReimbTxs.sumOf { it.effectiveAmountCents }
+                        val reconciledRequested = maxOf(newRequested, reconciledReceived)
+                        val reconciledStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = parentReimb.amountDueCents,
+                            amountRequestedCents = reconciledRequested,
+                            amountReceivedCents = reconciledReceived
+                        )
+                        val activeLinkedTxId = selectLatestActiveReimbursementTxId(activePostReimbTxs)
 
                         val updatedReimb = parentReimb.copy(
-                            amountReceivedCents = newReceived,
-                            amountRequestedCents = newRequested,
-                            status = newStatus,
-                            linkedCashFlowTransactionId = if (newReceived > 0L) linkedIncomeTx?.id else null,
+                            amountReceivedCents = reconciledReceived,
+                            amountRequestedCents = reconciledRequested,
+                            status = reconciledStatus,
+                            linkedCashFlowTransactionId = activeLinkedTxId,
                             updatedAtMillis = now
                         )
-                        linkedIncomeTx?.let { txsToUpsert.add(it) }
                         reimbsToUpsert.add(updatedReimb)
 
                         val updatedParentMeta = mergeMetadataFields(
@@ -2517,7 +2831,7 @@ class AdxReceiverEngine(
                         )
                         updatedParentMappings.add(
                             parentMap.copy(
-                                secondaryLocalId = if (newReceived > 0L) linkedIncomeTx?.id else null,
+                                secondaryLocalId = activeLinkedTxId,
                                 metadataJson = updatedParentMeta,
                                 updatedAtMillis = now
                             )
@@ -2525,7 +2839,7 @@ class AdxReceiverEngine(
                         if (primaryLocalId == null) {
                             primaryLocalTable = "reimbursements"
                             primaryLocalId = updatedReimb.id
-                            primarySecondaryId = linkedIncomeTx?.id
+                            primarySecondaryId = activeLinkedTxId
                         }
                     } else {
                         val parentTx = existingTransactions[parentMap.localEntityId]
@@ -2602,211 +2916,291 @@ class AdxReceiverEngine(
                 return acceptedItem(record, primaryLocalId ?: record.syncUuid, summaryMsg)
             }
 
-            "toll_reimbursement_history" -> {
-                val relatedTollUuid = auditToTollMap[record.syncUuid]
-                    ?: p.stringOrNull("tollEntryUuid")?.takeIf { it.isNotBlank() }
-                    ?: p.stringOrNull("toll_entry_uuid")?.takeIf { it.isNotBlank() }
-                val relatedTripUuid = auditToTripMap[record.syncUuid]
-                    ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
-                    ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
-                val relatedBatchUuid = auditToBatchMap[record.syncUuid]
-                    ?: p.stringOrNull("tollBatchUuid")?.takeIf { it.isNotBlank() }
-                    ?: p.stringOrNull("toll_batch_uuid")?.takeIf { it.isNotBlank() }
-                    ?: p.stringOrNull("batchUuid")?.takeIf { it.isNotBlank() }
-                    ?: p.stringOrNull("batch_uuid")?.takeIf { it.isNotBlank() }
-
-                val rawStatus = (
-                    p.stringOrNull("status")
-                        ?: p.stringOrNull("state")
-                        ?: p.stringOrNull("reimbursementStatus")
-                        ?: p.stringOrNull("reimbursement_status")
-                    )?.uppercase()
-                val explicitReceivedCents = parseReimbursementReceivedCents(p)
-                val explicitReceivedDate = extractReceivedAtMillis(p, null)
-                val hasCashReceiptProof = (explicitReceivedCents != null && explicitReceivedCents > 0L) ||
-                    explicitReceivedDate != null ||
-                    rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED")
-                val hasAuditTransitionMarkers = p.stringOrNull("operationType") != null ||
-                    p.stringOrNull("operation_type") != null ||
-                    p.entries.containsKey("previousReimbursed") ||
-                    p.entries.containsKey("previous_reimbursed") ||
-                    p.entries.containsKey("newReimbursed") ||
-                    p.entries.containsKey("new_reimbursed")
-
-                // 1. AUTOVEX Audit Transition Log (e.g., 155 batch history events without cash proof or explicit open lifecycle):
-                // Must NEVER generate 155 fake receivables or fake cash inflows!
-                val isUnverifiedAuditEvent = (hasAuditTransitionMarkers && rawStatus == null && !hasCashReceiptProof) ||
-                    (rawStatus == "REIMBURSED" && !hasCashReceiptProof)
-                if (isUnverifiedAuditEvent) {
-                    val linkedTollLocalId = relatedTollUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" }
-                    val mapping = buildMapping(
-                        localTable = "adx_audit_history",
-                        localId = linkedTollLocalId ?: record.syncUuid,
-                        secondaryId = relatedBatchUuid ?: relatedTollUuid
-                    )
-                    commitAtomic(dryRun) {
-                        adxReceiverDao.upsertMapping(mapping)
-                        recordLegacyImportLog(pkg, record, mapping.localEntityId)
-                    }
-                    existingMappings[record.syncUuid] = mapping
-                    return acceptedItem(
-                        record,
-                        mapping.localEntityId,
-                        "Histórico de transição de pedágio auditado sem gerar recebível ou entrada de caixa fictícia."
-                    )
-                }
-
-                // 2. Anti-duplication against revenue_entries covering the same toll
-                val coveringRevUuid = relatedTollUuid?.let { tollCoveredByRevenueMap[it] }
-                if (coveringRevUuid != null) {
-                    val coveringRevMap = existingMappings[coveringRevUuid]
-                    if (coveringRevMap != null) {
-                        val mapping = buildMapping(
-                            localTable = coveringRevMap.localTable,
-                            localId = coveringRevMap.localEntityId,
-                            secondaryId = coveringRevMap.secondaryLocalId
-                        )
-                        commitAtomic(dryRun) {
-                            adxReceiverDao.upsertMapping(mapping)
-                            recordLegacyImportLog(pkg, record, coveringRevMap.localEntityId)
-                        }
-                        existingMappings[record.syncUuid] = mapping
-                        return AdxReceiptItemConfirmationV1(
-                            syncUuid = record.syncUuid,
-                            entityType = record.entityType,
-                            changeId = record.changeId,
-                            changeSequence = record.changeSequence,
-                            contentDigest = record.contentDigest,
-                            outcome = AdxReceiptItemOutcomeV1.DUPLICATE,
-                            reason = "Pedágio '$relatedTollUuid' já conciliado pela receita '$coveringRevUuid' (duplicidade bloqueada).",
-                            localEntityId = coveringRevMap.localEntityId
-                        )
-                    }
-                }
-
-                val amountCents = AdxCanonicalJson.parseMoneyToCents(
-                    p,
-                    centsKeys = listOf("amountCents", "reimbursedAmountCents", "amountDueCents", "amount_cents", "reimbursed_amount_cents", "amount_due_cents"),
-                    decimalKeys = listOf("amountBrl", "amount", "amount_brl")
-                ) ?: return rejectedItem(record, "Reembolso sem valor monetário válido.")
-                if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em toll_reimbursement_history.")
-
-                val stateRaw = rawStatus ?: "ESTIMATED"
-                if ((explicitReceivedCents ?: 0L) < 0L) {
-                    return rejectedItem(record, "Valor recebido negativo inválido em toll_reimbursement_history.")
-                }
-                if (stateRaw in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
-                    (explicitReceivedCents ?: 0L) <= 0L
-                ) {
-                    return rejectedItem(record, "Reembolso parcial de pedágio exige valor recebido maior que zero.")
-                }
-
-                val receivedCents = when {
-                    explicitReceivedCents != null -> explicitReceivedCents
-                    stateRaw in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED", "REIMBURSED") -> amountCents
-                    else -> 0L
-                }
-                val requestedCents = when {
-                    stateRaw in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountCents, receivedCents)
-                    receivedCents > 0L -> maxOf(amountCents, receivedCents)
-                    else -> 0L
-                }
-                val mappedStatus = FinancialRulesEngine.resolveReimbursementStatus(
-                    amountDueCents = amountCents,
-                    amountRequestedCents = requestedCents,
-                    amountReceivedCents = receivedCents
-                )
-
-                val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
-                val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
-                val relatedEventUuid = relatedTollUuid ?: relatedTripUuid
-                val localEventId = relatedEventUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" } ?: record.syncUuid
-
-                val reimbId = prior?.localEntityId ?: "reimb_adx_${record.syncUuid}"
-                val existingReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
-
-                // Rule 4.7: ONLY confirmed RECEIVED / PARTIALLY_RECEIVED (> 0) generates a single linked cash-flow income TransactionEntity!
-                val txId = existingReimb?.linkedCashFlowTransactionId
-                    ?: prior?.secondaryLocalId
-                    ?: "tx_reimb_${record.syncUuid}"
-                val existingLinkedTx = existingTransactions[txId] ?: transactionDao.getById(txId)
-                val linkedIncomeTx: TransactionEntity? = when {
-                    receivedCents > 0L -> {
-                        val effectiveReceiveDate = explicitReceivedDate ?: eventDateMillis
-                        val txStatus = if (receivedCents >= amountCents && amountCents > 0L) {
-                            TransactionStatus.SETTLED
-                        } else {
-                            TransactionStatus.PARTIALLY_SETTLED
-                        }
-                        TransactionEntity(
-                            id = txId,
-                            title = p.stringOrNull("description") ?: "Reembolso Recebido AUTOVEX",
-                            notes = "Reembolso confirmado ADX • UUID ${record.syncUuid}",
-                            type = TransactionType.INCOME,
-                            status = txStatus,
-                            plannedAmountCents = maxOf(amountCents, receivedCents),
-                            effectiveAmountCents = receivedCents,
-                            competencyDateMillis = effectiveReceiveDate,
-                            dueDateMillis = effectiveReceiveDate,
-                            settlementDateMillis = effectiveReceiveDate,
-                            categoryId = CAT_INC_REIMB,
-                            accountId = targetAccountId,
-                            vehicleId = vehicleId,
-                            reimbursementId = reimbId,
-                            externalSource = ExternalSourceSystem.AUTOVEX_ADX,
-                            externalRecordId = "${record.syncUuid}:cashflow",
-                            syncState = SyncState.SYNCED,
-                            syncVersion = record.recordVersion.toInt(),
-                            updatedAtMillis = now
-                        )
-                    }
-                    existingLinkedTx != null && existingLinkedTx.status != TransactionStatus.CANCELLED -> {
-                        existingLinkedTx.copy(
-                            status = TransactionStatus.CANCELLED,
-                            effectiveAmountCents = 0L,
-                            updatedAtMillis = now
-                        )
-                    }
-                    else -> null
-                }
-
-                val activeLinkedTxId = if (receivedCents > 0L) linkedIncomeTx?.id else null
-                val reimbursement = ReimbursementEntity(
-                    id = reimbId,
-                    vehicleId = vehicleId,
-                    vehicleEventId = localEventId,
-                    description = p.stringOrNull("description") ?: "Reembolso Pedágio/Viagem ADX",
-                    distanceKm = p.decimalOrNull("distanceKm")?.toDouble() ?: 0.0,
-                    ratePerKmCents = AdxCanonicalJson.parseMoneyToCents(p, listOf("ratePerKmCents", "rate_per_km_cents"), listOf("ratePerKm", "rate_per_km")) ?: 0L,
-                    amountDueCents = amountCents,
-                    amountRequestedCents = requestedCents,
-                    amountReceivedCents = receivedCents,
-                    status = mappedStatus,
-                    linkedCashFlowTransactionId = activeLinkedTxId,
-                    createdAtMillis = existingReimb?.createdAtMillis ?: now,
-                    updatedAtMillis = now
-                )
-                val mapping = buildMapping("reimbursements", reimbursement.id, activeLinkedTxId)
-                commitAtomic(dryRun) {
-                    linkedIncomeTx?.let { transactionDao.upsert(it) }
-                    reimbursementDao.upsert(reimbursement)
-                    adxReceiverDao.upsertMapping(mapping)
-                    recordLegacyImportLog(pkg, record, reimbursement.id)
-                }
-                linkedIncomeTx?.let { existingTransactions[it.id] = it }
-                existingReimbursements[reimbursement.id] = reimbursement
-                existingMappings[record.syncUuid] = mapping
-                val detail = when (mappedStatus) {
-                    ReimbursementStatus.RECEIVED -> "Reembolso RECEBIDO confirmado com entrada financeira única vinculada."
-                    ReimbursementStatus.PARTIALLY_RECEIVED -> "Reembolso PARCIAL confirmado (${receivedCents}c de ${amountCents}c) com entrada financeira única."
-                    ReimbursementStatus.REQUESTED -> "Reembolso SOLICITADO registrado (sem entrada efetiva até recebimento)."
-                    else -> "Reembolso ESTIMADO/DEVIDO registrado (sem entrada efetiva)."
-                }
-                return acceptedItem(record, reimbursement.id, detail)
-            }
+            "toll_reimbursement_history" -> return mapAndPersistTollReimbursementHistory(
+                record = record,
+                prior = prior,
+                pkg = pkg,
+                dryRun = dryRun,
+                now = now,
+                eventDateMillis = eventDateMillis,
+                targetAccountId = targetAccountId,
+                canonicalMeta = canonicalMeta,
+                existingMappings = existingMappings,
+                existingVehicles = existingVehicles,
+                existingTransactions = existingTransactions,
+                existingReimbursements = existingReimbursements,
+                auditToTollMap = auditToTollMap,
+                auditToBatchMap = auditToBatchMap,
+                auditToTripMap = auditToTripMap,
+                tollCoveredByRevenueMap = tollCoveredByRevenueMap
+            )
 
             else -> return rejectedItem(record, "Entidade '${record.entityType}' não mapeada no perfil FINANCIAL_CORE.")
         }
+    }
+
+    private suspend fun mapAndPersistTollReimbursementHistory(
+        record: AdxEntityRecordV1,
+        prior: AdxEntityMappingEntity?,
+        pkg: AdxParsedPackageV1,
+        dryRun: Boolean,
+        now: Long,
+        eventDateMillis: Long,
+        targetAccountId: String,
+        canonicalMeta: String,
+        existingMappings: MutableMap<String, AdxEntityMappingEntity>,
+        existingVehicles: MutableMap<String, VehicleEntity>,
+        existingTransactions: MutableMap<String, TransactionEntity>,
+        existingReimbursements: MutableMap<String, ReimbursementEntity>,
+        auditToTollMap: Map<String, String>,
+        auditToBatchMap: Map<String, String>,
+        auditToTripMap: Map<String, String>,
+        tollCoveredByRevenueMap: Map<String, String>
+    ): AdxReceiptItemConfirmationV1 {
+        val p = record.payload
+        fun buildMapping(localTable: String, localId: String, secondaryId: String? = null) =
+            AdxEntityMappingEntity(
+                syncUuid = record.syncUuid,
+                sourceApp = pkg.manifest.sourceApp,
+                entityType = record.entityType,
+                localTable = localTable,
+                localEntityId = localId,
+                secondaryLocalId = secondaryId,
+                contentDigest = record.contentDigest,
+                recordVersion = record.recordVersion,
+                lastChangeId = record.changeId,
+                lastPackageId = pkg.manifest.packageId,
+                isDeleted = false,
+                metadataJson = canonicalMeta,
+                updatedAtMillis = now
+            )
+
+        val relatedTollUuid = auditToTollMap[record.syncUuid]
+            ?: p.stringOrNull("tollEntryUuid")?.takeIf { it.isNotBlank() }
+            ?: p.stringOrNull("toll_entry_uuid")?.takeIf { it.isNotBlank() }
+        val relatedTripUuid = auditToTripMap[record.syncUuid]
+            ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+            ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+        val relatedBatchUuid = auditToBatchMap[record.syncUuid]
+            ?: p.stringOrNull("tollBatchUuid")?.takeIf { it.isNotBlank() }
+            ?: p.stringOrNull("toll_batch_uuid")?.takeIf { it.isNotBlank() }
+            ?: p.stringOrNull("batchUuid")?.takeIf { it.isNotBlank() }
+            ?: p.stringOrNull("batch_uuid")?.takeIf { it.isNotBlank() }
+
+        val rawStatus = (
+            p.stringOrNull("status")
+                ?: p.stringOrNull("state")
+                ?: p.stringOrNull("reimbursementStatus")
+                ?: p.stringOrNull("reimbursement_status")
+            )?.uppercase()
+        val explicitReceivedCents = parseReimbursementReceivedCents(p)
+        val explicitReceivedDate = extractReceivedAtMillis(p, null)
+        val hasCashReceiptProof = (explicitReceivedCents != null && explicitReceivedCents > 0L) ||
+            explicitReceivedDate != null ||
+            rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED")
+        val hasAuditTransitionMarkers = p.stringOrNull("operationType") != null ||
+            p.stringOrNull("operation_type") != null ||
+            p.entries.containsKey("previousReimbursed") ||
+            p.entries.containsKey("previous_reimbursed") ||
+            p.entries.containsKey("newReimbursed") ||
+            p.entries.containsKey("new_reimbursed")
+
+        // 1. AUTOVEX Audit Transition Log (e.g., 155 batch history events without cash proof or explicit open lifecycle):
+        // Must NEVER generate 155 fake receivables or fake cash inflows!
+        val isUnverifiedAuditEvent = (hasAuditTransitionMarkers && rawStatus == null && !hasCashReceiptProof) ||
+            (rawStatus == "REIMBURSED" && !hasCashReceiptProof)
+        if (isUnverifiedAuditEvent) {
+            val linkedTollLocalId = relatedTollUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" }
+            val mapping = buildMapping(
+                localTable = "adx_audit_history",
+                localId = linkedTollLocalId ?: record.syncUuid,
+                secondaryId = relatedBatchUuid ?: relatedTollUuid
+            )
+            commitAtomic(dryRun) {
+                adxReceiverDao.upsertMapping(mapping)
+                recordLegacyImportLog(pkg, record, mapping.localEntityId)
+            }
+            existingMappings[record.syncUuid] = mapping
+            return acceptedItem(
+                record,
+                mapping.localEntityId,
+                "Histórico de transição de pedágio auditado sem gerar recebível ou entrada de caixa fictícia."
+            )
+        }
+
+        // 2. Anti-duplication against revenue_entries covering the same toll
+        val coveringRevUuid = relatedTollUuid?.let { tollCoveredByRevenueMap[it] }
+        if (coveringRevUuid != null) {
+            val coveringRevMap = existingMappings[coveringRevUuid]
+            if (coveringRevMap != null) {
+                val mapping = buildMapping(
+                    localTable = coveringRevMap.localTable,
+                    localId = coveringRevMap.localEntityId,
+                    secondaryId = coveringRevMap.secondaryLocalId
+                )
+                commitAtomic(dryRun) {
+                    adxReceiverDao.upsertMapping(mapping)
+                    recordLegacyImportLog(pkg, record, coveringRevMap.localEntityId)
+                }
+                existingMappings[record.syncUuid] = mapping
+                return AdxReceiptItemConfirmationV1(
+                    syncUuid = record.syncUuid,
+                    entityType = record.entityType,
+                    changeId = record.changeId,
+                    changeSequence = record.changeSequence,
+                    contentDigest = record.contentDigest,
+                    outcome = AdxReceiptItemOutcomeV1.DUPLICATE,
+                    reason = "Pedágio '$relatedTollUuid' já conciliado pela receita '$coveringRevUuid' (duplicidade bloqueada).",
+                    localEntityId = coveringRevMap.localEntityId
+                )
+            }
+        }
+
+        val amountCents = AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf("amountCents", "reimbursedAmountCents", "amountDueCents", "amount_cents", "reimbursed_amount_cents", "amount_due_cents"),
+            decimalKeys = listOf("amountBrl", "amount", "amount_brl")
+        ) ?: return rejectedItem(record, "Reembolso sem valor monetário válido.")
+        if (amountCents < 0L) return rejectedItem(record, "Valor negativo inválido em toll_reimbursement_history.")
+
+        val stateRaw = rawStatus ?: "ESTIMATED"
+        if ((explicitReceivedCents ?: 0L) < 0L) {
+            return rejectedItem(record, "Valor recebido negativo inválido em toll_reimbursement_history.")
+        }
+        if (stateRaw in setOf("PARTIALLY_RECEIVED", "PARTIAL", "PARCIAL", "PARCIALMENTE_RECEBIDO") &&
+            (explicitReceivedCents ?: 0L) <= 0L
+        ) {
+            return rejectedItem(record, "Reembolso parcial de pedágio exige valor recebido maior que zero.")
+        }
+
+        val declaredReceivedCents = when {
+            explicitReceivedCents != null -> explicitReceivedCents
+            stateRaw in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED", "REIMBURSED") -> amountCents
+            else -> 0L
+        }
+
+        val vehicleUuid = p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid")
+        val vehicleId = resolveLocalVehicleId(vehicleUuid, existingMappings, existingVehicles)
+        val relatedEventUuid = relatedTollUuid ?: relatedTripUuid
+        val localEventId = relatedEventUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" } ?: record.syncUuid
+
+        val reimbId = prior?.localEntityId ?: "reimb_adx_${record.syncUuid}"
+        val existingReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
+
+        // 1:N integrity: ALWAYS use deterministic header tx ID for toll_reimbursement_history;
+        // NEVER overwrite individual revenue_payments (tx_reimb_pay_*) or manual local receipts.
+        val headerTxId = "tx_reimb_${record.syncUuid}"
+        val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
+        val existingPaymentContribs = extractPaymentContributionsFromMeta(prior?.metadataJson)
+        val activeNonHeaderTxs = getActiveNonHeaderReimbursementTransactions(
+            reimbId = reimbId,
+            headerTxId = headerTxId,
+            existingTransactions = existingTransactions
+        )
+        val activeNonHeaderSum = activeNonHeaderTxs.sumOf { it.effectiveAmountCents }
+        val headerResidualCents = (declaredReceivedCents - activeNonHeaderSum).coerceAtLeast(0L)
+        val finalReceivedCents = activeNonHeaderSum + headerResidualCents
+
+        val requestedCents = maxOf(
+            when {
+                stateRaw in setOf("REQUESTED", "SOLICITADO") -> maxOf(amountCents, finalReceivedCents)
+                finalReceivedCents > 0L -> maxOf(existingReimb?.amountRequestedCents ?: 0L, amountCents, finalReceivedCents)
+                else -> existingReimb?.amountRequestedCents ?: 0L
+            },
+            finalReceivedCents
+        )
+        val mappedStatus = FinancialRulesEngine.resolveReimbursementStatus(
+            amountDueCents = amountCents,
+            amountRequestedCents = requestedCents,
+            amountReceivedCents = finalReceivedCents
+        )
+
+        val linkedIncomeTx: TransactionEntity? = when {
+            headerResidualCents > 0L -> {
+                val effectiveReceiveDate = explicitReceivedDate
+                    ?: existingHeaderTx?.settlementDateMillis
+                    ?: eventDateMillis
+                val txStatus = if (activeNonHeaderSum > 0L || (finalReceivedCents >= amountCents && amountCents > 0L)) {
+                    TransactionStatus.SETTLED
+                } else {
+                    TransactionStatus.PARTIALLY_SETTLED
+                }
+                TransactionEntity(
+                    id = headerTxId,
+                    title = p.stringOrNull("description") ?: "Reembolso Recebido AUTOVEX",
+                    notes = "Reembolso confirmado ADX • UUID ${record.syncUuid}",
+                    type = TransactionType.INCOME,
+                    status = txStatus,
+                    plannedAmountCents = if (activeNonHeaderSum == 0L) maxOf(amountCents, headerResidualCents) else headerResidualCents,
+                    effectiveAmountCents = headerResidualCents,
+                    competencyDateMillis = effectiveReceiveDate,
+                    dueDateMillis = effectiveReceiveDate,
+                    settlementDateMillis = effectiveReceiveDate,
+                    categoryId = CAT_INC_REIMB,
+                    accountId = targetAccountId,
+                    vehicleId = vehicleId,
+                    reimbursementId = reimbId,
+                    externalSource = ExternalSourceSystem.AUTOVEX_ADX,
+                    externalRecordId = "${record.syncUuid}:cashflow",
+                    syncState = SyncState.SYNCED,
+                    syncVersion = record.recordVersion.toInt(),
+                    updatedAtMillis = now
+                )
+            }
+            existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED -> {
+                existingHeaderTx.copy(
+                    status = TransactionStatus.CANCELLED,
+                    effectiveAmountCents = 0L,
+                    syncVersion = record.recordVersion.toInt(),
+                    updatedAtMillis = now
+                )
+            }
+            else -> null
+        }
+
+        val postActiveTxs = activeNonHeaderTxs + listOfNotNull(
+            linkedIncomeTx?.takeIf { it.status != TransactionStatus.CANCELLED }
+        )
+        val activeLinkedTxId = selectLatestActiveReimbursementTxId(postActiveTxs)
+        val reimbursement = ReimbursementEntity(
+            id = reimbId,
+            vehicleId = vehicleId,
+            vehicleEventId = localEventId,
+            description = p.stringOrNull("description") ?: "Reembolso Pedágio/Viagem ADX",
+            distanceKm = p.decimalOrNull("distanceKm")?.toDouble() ?: existingReimb?.distanceKm ?: 0.0,
+            ratePerKmCents = AdxCanonicalJson.parseMoneyToCents(p, listOf("ratePerKmCents", "rate_per_km_cents"), listOf("ratePerKm", "rate_per_km"))
+                ?: existingReimb?.ratePerKmCents ?: 0L,
+            amountDueCents = amountCents,
+            amountRequestedCents = requestedCents,
+            amountReceivedCents = finalReceivedCents,
+            status = mappedStatus,
+            linkedCashFlowTransactionId = activeLinkedTxId,
+            createdAtMillis = existingReimb?.createdAtMillis ?: now,
+            updatedAtMillis = now
+        )
+        val trackingFields = linkedMapOf<String, AdxJsonValue>(
+            "_vexfin_header_received_cents" to AdxJsonValue.Num(declaredReceivedCents.toString()),
+            "_vexfin_payment_contributions" to encodePaymentContributions(existingPaymentContribs)
+        )
+        val mapping = buildMapping("reimbursements", reimbursement.id, activeLinkedTxId).copy(
+            metadataJson = mergeMetadataFields(canonicalMeta, trackingFields)
+        )
+        commitAtomic(dryRun) {
+            linkedIncomeTx?.let { transactionDao.upsert(it) }
+            reimbursementDao.upsert(reimbursement)
+            adxReceiverDao.upsertMapping(mapping)
+            recordLegacyImportLog(pkg, record, reimbursement.id)
+        }
+        linkedIncomeTx?.let { existingTransactions[it.id] = it }
+        existingReimbursements[reimbursement.id] = reimbursement
+        existingMappings[record.syncUuid] = mapping
+        val detail = when (mappedStatus) {
+            ReimbursementStatus.RECEIVED -> "Reembolso RECEBIDO confirmado com integridade 1:N."
+            ReimbursementStatus.PARTIALLY_RECEIVED -> "Reembolso PARCIAL confirmado (${finalReceivedCents}c de ${amountCents}c)."
+            ReimbursementStatus.REQUESTED -> "Reembolso SOLICITADO registrado (sem entrada efetiva até recebimento)."
+            else -> "Reembolso ESTIMADO/DEVIDO registrado (sem entrada efetiva)."
+        }
+        return acceptedItem(record, reimbursement.id, detail)
     }
 
     private suspend fun processTombstone(
@@ -2817,6 +3211,7 @@ class AdxReceiverEngine(
         existingMappings: MutableMap<String, AdxEntityMappingEntity>,
         existingPeriods: List<com.example.data.local.FinancialPeriodEntity>,
         existingTransactions: MutableMap<String, TransactionEntity>,
+        existingVehicleEvents: MutableMap<String, VehicleEventEntity>,
         existingReimbursements: MutableMap<String, ReimbursementEntity>,
         conflictsToPersist: MutableList<AdxConflictEntity>
     ): AdxReceiptItemConfirmationV1 {
@@ -2847,81 +3242,371 @@ class AdxReceiverEngine(
             )
         }
 
-        // Check linked transaction date against closed/reconciled periods!
-        val linkedTxId = when {
-            mapping.localTable == "transactions" -> mapping.localEntityId
+        // Collect ALL affected financial & vehicle-event dates (never rely solely on deletedAtMillis
+        // when a VehicleEventEntity or linked financial transactions belong to a closed/reconciled period).
+        val datesToProtect = linkedSetOf<Long>()
+        val linkedTxsToCancel = linkedMapOf<String, TransactionEntity>()
+
+        suspend fun registerLinkedTx(txId: String?) {
+            if (txId.isNullOrBlank()) return
+            val tx = existingTransactions[txId] ?: transactionDao.getById(txId) ?: return
+            linkedTxsToCancel[tx.id] = tx
+            datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+        }
+
+        suspend fun registerReimbursementLinks(reimb: ReimbursementEntity?) {
+            if (reimb == null) return
+            val ev = existingVehicleEvents[reimb.vehicleEventId] ?: vehicleDao.getEventById(reimb.vehicleEventId)
+            ev?.let { datesToProtect.add(it.eventDateMillis) }
+            registerLinkedTx(reimb.linkedCashFlowTransactionId)
+            val allReimbTxs = (
+                transactionDao.getByReimbursementId(reimb.id) +
+                    existingTransactions.values.filter { it.reimbursementId == reimb.id }
+                ).distinctBy { it.id }
+            allReimbTxs.forEach { tx ->
+                linkedTxsToCancel[tx.id] = tx
+                datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+            }
+        }
+
+        val paymentPrefix = "tx_reimb_pay_${tombstone.syncUuid}_"
+        val affectedPaymentRevUuids = linkedSetOf<String>()
+
+        when {
+            mapping.entityType == "revenue_payments" -> {
+                val storedAllocations = extractPriorPaymentAllocations(mapping.metadataJson, emptyList())
+                affectedPaymentRevUuids.addAll(storedAllocations.keys)
+
+                // Locate all deterministic per-payment-per-reimbursement transactions (both DB and cache)
+                for (revUuid in storedAllocations.keys) {
+                    val payTxId = "${paymentPrefix}${revUuid}"
+                    registerLinkedTx(payTxId)
+                    val parentMap = existingMappings[revUuid]
+                    if (parentMap?.localTable == "reimbursements") {
+                        getAllReimbursementTransactions(parentMap.localEntityId, existingTransactions)
+                            .filter {
+                                it.id.startsWith(paymentPrefix) ||
+                                    it.externalRecordId?.startsWith("${tombstone.syncUuid}:") == true
+                            }
+                            .forEach { tx ->
+                                linkedTxsToCancel[tx.id] = tx
+                                if (tx.status != TransactionStatus.CANCELLED) {
+                                    datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+                                }
+                            }
+                    } else if (parentMap?.localTable == "transactions") {
+                        val parentTx = existingTransactions[parentMap.localEntityId]
+                            ?: transactionDao.getById(parentMap.localEntityId)
+                        if (parentTx != null && parentTx.status != TransactionStatus.CANCELLED) {
+                            datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(parentTx))
+                        }
+                    }
+                }
+                existingTransactions.values
+                    .filter {
+                        it.id.startsWith(paymentPrefix) ||
+                            it.externalRecordId?.startsWith("${tombstone.syncUuid}:") == true
+                    }
+                    .forEach { tx ->
+                        linkedTxsToCancel[tx.id] = tx
+                        if (tx.status != TransactionStatus.CANCELLED) {
+                            datesToProtect.add(FinancialRulesEngine.effectiveDateMillis(tx))
+                        }
+                        if (tx.id.startsWith(paymentPrefix)) {
+                            tx.id.removePrefix(paymentPrefix).takeIf { it.isNotBlank() }?.let {
+                                affectedPaymentRevUuids.add(it)
+                            }
+                        }
+                    }
+                mapping.secondaryLocalId
+                    ?.takeIf { it.startsWith(paymentPrefix) }
+                    ?.let { secTxId ->
+                        registerLinkedTx(secTxId)
+                        secTxId.removePrefix(paymentPrefix).takeIf { it.isNotBlank() }?.let {
+                            affectedPaymentRevUuids.add(it)
+                        }
+                    }
+                // Fallback for legacy single-target revenue_payments mapping without _vexfin_payment_allocations
+                if (affectedPaymentRevUuids.isEmpty() && mapping.localTable == "reimbursements") {
+                    existingMappings.values
+                        .firstOrNull {
+                            it.localTable == "reimbursements" &&
+                                it.localEntityId == mapping.localEntityId &&
+                                it.entityType != "revenue_payments"
+                        }
+                        ?.syncUuid
+                        ?.let { affectedPaymentRevUuids.add(it) }
+                }
+            }
+            mapping.localTable == "transactions" -> {
+                registerLinkedTx(mapping.localEntityId)
+            }
             mapping.localTable == "reimbursements" -> {
                 val reimb = existingReimbursements[mapping.localEntityId] ?: reimbursementDao.getById(mapping.localEntityId)
-                reimb?.linkedCashFlowTransactionId ?: mapping.secondaryLocalId
+                registerReimbursementLinks(reimb)
+                registerLinkedTx(mapping.secondaryLocalId)
             }
-            mapping.entityType == "trip_entries" -> {
-                val reimbId = mapping.secondaryLocalId ?: "reimb_adx_${tombstone.syncUuid}"
-                reimbursementDao.getById(reimbId)?.linkedCashFlowTransactionId ?: "tx_km_reimb_${tombstone.syncUuid}"
+            mapping.localTable == "vehicle_events" -> {
+                val ev = existingVehicleEvents[mapping.localEntityId] ?: vehicleDao.getEventById(mapping.localEntityId)
+                ev?.let {
+                    datesToProtect.add(it.eventDateMillis)
+                    registerLinkedTx(it.linkedTransactionId)
+                }
+                if (mapping.entityType == "trip_entries") {
+                    val reimbId = mapping.secondaryLocalId ?: "reimb_adx_${tombstone.syncUuid}"
+                    val reimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
+                    registerReimbursementLinks(reimb)
+                    registerLinkedTx("tx_km_reimb_${tombstone.syncUuid}")
+                } else {
+                    registerLinkedTx(mapping.secondaryLocalId)
+                }
             }
-            else -> mapping.secondaryLocalId
+            else -> {
+                registerLinkedTx(mapping.secondaryLocalId)
+            }
         }
-        val linkedTx = linkedTxId?.let { existingTransactions[it] ?: transactionDao.getById(it) }
-        val targetDate = linkedTx?.let { FinancialRulesEngine.effectiveDateMillis(it) }
-            ?: tombstone.deletedAtMillis.takeIf { it > 0L }
-            ?: now
 
-        val guard = FinancialRulesEngine.checkPeriodProtection(
-            targetDateMillis = targetDate,
-            periods = existingPeriods,
-            manualOverrideApproved = false
-        )
-        if (guard is PeriodGuardResult.RequiresManualResolution) {
-            conflictsToPersist.add(
-                AdxConflictEntity(
-                    packageId = pkg.manifest.packageId,
-                    changeId = tombstone.changeId,
+        if (datesToProtect.isEmpty()) {
+            datesToProtect.add(tombstone.deletedAtMillis.takeIf { it > 0L } ?: now)
+        }
+
+        for (targetDate in datesToProtect) {
+            val guard = FinancialRulesEngine.checkPeriodProtection(
+                targetDateMillis = targetDate,
+                periods = existingPeriods,
+                manualOverrideApproved = false
+            )
+            if (guard is PeriodGuardResult.RequiresManualResolution) {
+                conflictsToPersist.add(
+                    AdxConflictEntity(
+                        packageId = pkg.manifest.packageId,
+                        changeId = tombstone.changeId,
+                        syncUuid = tombstone.syncUuid,
+                        entityType = tombstone.entityType,
+                        conflictCode = "CLOSED_PERIOD_TOMBSTONE_CONFLICT",
+                        reason = "Exclusão bloqueada em período fechado: ${guard.reason}",
+                        resolutionStatus = "OPEN",
+                        createdAtMillis = now
+                    )
+                )
+                return AdxReceiptItemConfirmationV1(
                     syncUuid = tombstone.syncUuid,
                     entityType = tombstone.entityType,
-                    conflictCode = "CLOSED_PERIOD_TOMBSTONE_CONFLICT",
+                    changeId = tombstone.changeId,
+                    changeSequence = tombstone.changeSequence,
+                    contentDigest = digest,
+                    outcome = AdxReceiptItemOutcomeV1.CONFLICT,
                     reason = "Exclusão bloqueada em período fechado: ${guard.reason}",
-                    createdAtMillis = now
+                    localEntityId = mapping.localEntityId,
+                    isTombstone = true
                 )
-            )
-            return AdxReceiptItemConfirmationV1(
-                syncUuid = tombstone.syncUuid,
-                entityType = tombstone.entityType,
-                changeId = tombstone.changeId,
-                changeSequence = tombstone.changeSequence,
-                contentDigest = digest,
-                outcome = AdxReceiptItemOutcomeV1.CONFLICT,
-                reason = "Exclusão bloqueada em período fechado: ${guard.reason}",
-                localEntityId = mapping.localEntityId,
-                isTombstone = true
-            )
+            }
         }
 
-        // Open period: cancel financial transaction (preserving historical audit row!) and mark mapping deleted
+        // Open period: cancel financial transactions (preserving historical audit rows!) and mark mapping deleted
         val updatedMapping = mapping.copy(
             isDeleted = true,
             lastChangeId = tombstone.changeId,
             lastPackageId = pkg.manifest.packageId,
             updatedAtMillis = now
         )
-        val cancelledTx = linkedTx?.copy(
-            status = TransactionStatus.CANCELLED,
-            updatedAtMillis = now
-        )
-        val updatedReimb = if (mapping.localTable == "reimbursements") {
-            val reimb = existingReimbursements[mapping.localEntityId] ?: reimbursementDao.getById(mapping.localEntityId)
-            reimb?.copy(
-                amountReceivedCents = 0L,
-                status = ReimbursementStatus.PENDING_DUE,
-                linkedCashFlowTransactionId = null,
-                updatedAtMillis = now
-            )
-        } else null
+        val txsToUpsert = mutableListOf<TransactionEntity>()
+        val cancelledTxs = linkedTxsToCancel.values
+            .filter { it.status != TransactionStatus.CANCELLED }
+            .map {
+                it.copy(
+                    status = TransactionStatus.CANCELLED,
+                    effectiveAmountCents = 0L,
+                    updatedAtMillis = now
+                )
+            }
+        txsToUpsert.addAll(cancelledTxs)
+        val cancelledTxIds = linkedTxsToCancel.keys
+
+        val updatedReimbs = mutableListOf<ReimbursementEntity>()
+        val updatedParentMappings = mutableListOf<AdxEntityMappingEntity>()
+
+        when {
+            mapping.entityType == "revenue_payments" -> {
+                val processedReimbIds = mutableSetOf<String>()
+                for (revUuid in affectedPaymentRevUuids) {
+                    val parentMap = existingMappings[revUuid] ?: continue
+                    val prevContribs = extractPaymentContributionsFromMeta(parentMap.metadataJson).toMutableMap()
+                    prevContribs.remove(tombstone.syncUuid)
+
+                    if (parentMap.localTable == "reimbursements") {
+                        val reimb = existingReimbursements[parentMap.localEntityId]
+                            ?: reimbursementDao.getById(parentMap.localEntityId)
+                            ?: continue
+                        processedReimbIds.add(reimb.id)
+
+                        val remainingActiveTxs = getAllReimbursementTransactions(reimb.id, existingTransactions)
+                            .filter {
+                                it.id !in cancelledTxIds &&
+                                    it.type == TransactionType.INCOME &&
+                                    it.status != TransactionStatus.CANCELLED
+                            }
+                        val recalculatedReceivedCents = remainingActiveTxs.sumOf { it.effectiveAmountCents }
+                        val recalculatedRequestedCents = maxOf(reimb.amountRequestedCents, recalculatedReceivedCents)
+                        val recalculatedStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = reimb.amountDueCents,
+                            amountRequestedCents = recalculatedRequestedCents,
+                            amountReceivedCents = recalculatedReceivedCents
+                        )
+                        val latestActiveTxId = selectLatestActiveReimbursementTxId(remainingActiveTxs)
+                        updatedReimbs.add(
+                            reimb.copy(
+                                amountReceivedCents = recalculatedReceivedCents,
+                                amountRequestedCents = recalculatedRequestedCents,
+                                status = recalculatedStatus,
+                                linkedCashFlowTransactionId = latestActiveTxId,
+                                updatedAtMillis = now
+                            )
+                        )
+
+                        val headerTxId = when {
+                            parentMap.entityType == "toll_reimbursement_history" -> "tx_reimb_${revUuid}"
+                            reimb.id.startsWith("reimb_toll_adx_") -> "tx_reimb_toll_${revUuid}"
+                            else -> reimb.vehicleEventId.removePrefix("ev_adx_")
+                                .takeIf { it.isNotBlank() }
+                                ?.let { "tx_km_reimb_$it" }
+                        }
+                        val activeHeaderAmount = headerTxId?.let { hId ->
+                            remainingActiveTxs.firstOrNull { it.id == hId }?.effectiveAmountCents
+                        } ?: 0L
+                        val updatedParentMeta = mergeMetadataFields(
+                            parentMap.metadataJson,
+                            mapOf(
+                                "_vexfin_header_received_cents" to AdxJsonValue.Num(activeHeaderAmount.toString()),
+                                "_vexfin_payment_contributions" to encodePaymentContributions(prevContribs)
+                            )
+                        )
+                        updatedParentMappings.add(
+                            parentMap.copy(
+                                secondaryLocalId = latestActiveTxId,
+                                metadataJson = updatedParentMeta,
+                                updatedAtMillis = now
+                            )
+                        )
+                    } else if (parentMap.localTable == "transactions") {
+                        val parentTx = existingTransactions[parentMap.localEntityId]
+                            ?: transactionDao.getById(parentMap.localEntityId)
+                            ?: continue
+                        val priorHeader = extractLongFromMeta(parentMap.metadataJson, "_vexfin_header_received_cents") ?: 0L
+                        val recalculatedEffective = maxOf(priorHeader, prevContribs.values.sum())
+                        val newStatus = when {
+                            recalculatedEffective >= parentTx.plannedAmountCents && parentTx.plannedAmountCents > 0L -> TransactionStatus.SETTLED
+                            recalculatedEffective > 0L -> TransactionStatus.PARTIALLY_SETTLED
+                            else -> TransactionStatus.DUE
+                        }
+                        txsToUpsert.add(
+                            parentTx.copy(
+                                effectiveAmountCents = recalculatedEffective,
+                                status = newStatus,
+                                settlementDateMillis = if (recalculatedEffective > 0L) parentTx.settlementDateMillis else null,
+                                updatedAtMillis = now
+                            )
+                        )
+                        val updatedParentMeta = mergeMetadataFields(
+                            parentMap.metadataJson,
+                            mapOf(
+                                "_vexfin_header_received_cents" to AdxJsonValue.Num(priorHeader.toString()),
+                                "_vexfin_payment_contributions" to encodePaymentContributions(prevContribs)
+                            )
+                        )
+                        updatedParentMappings.add(
+                            parentMap.copy(
+                                metadataJson = updatedParentMeta,
+                                updatedAtMillis = now
+                            )
+                        )
+                    }
+                }
+                // Safety fallback: if a legacy payment had no revUuid mapping, recalculate its primary reimbursement from remaining active txs
+                if (mapping.localTable == "reimbursements" && mapping.localEntityId !in processedReimbIds) {
+                    val reimb = existingReimbursements[mapping.localEntityId]
+                        ?: reimbursementDao.getById(mapping.localEntityId)
+                    if (reimb != null) {
+                        val remainingActiveTxs = getAllReimbursementTransactions(reimb.id, existingTransactions)
+                            .filter {
+                                it.id !in cancelledTxIds &&
+                                    it.type == TransactionType.INCOME &&
+                                    it.status != TransactionStatus.CANCELLED
+                            }
+                        val recalculatedReceivedCents = remainingActiveTxs.sumOf { it.effectiveAmountCents }
+                        val recalculatedRequestedCents = maxOf(reimb.amountRequestedCents, recalculatedReceivedCents)
+                        val recalculatedStatus = FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = reimb.amountDueCents,
+                            amountRequestedCents = recalculatedRequestedCents,
+                            amountReceivedCents = recalculatedReceivedCents
+                        )
+                        val latestActiveTxId = selectLatestActiveReimbursementTxId(remainingActiveTxs)
+                        updatedReimbs.add(
+                            reimb.copy(
+                                amountReceivedCents = recalculatedReceivedCents,
+                                amountRequestedCents = recalculatedRequestedCents,
+                                status = recalculatedStatus,
+                                linkedCashFlowTransactionId = latestActiveTxId,
+                                updatedAtMillis = now
+                            )
+                        )
+                    }
+                }
+            }
+            mapping.localTable == "reimbursements" -> {
+                val reimb = existingReimbursements[mapping.localEntityId] ?: reimbursementDao.getById(mapping.localEntityId)
+                reimb?.let {
+                    val remainingActiveTxs = getAllReimbursementTransactions(it.id, existingTransactions)
+                        .filter { tx ->
+                            tx.id !in cancelledTxIds &&
+                                tx.type == TransactionType.INCOME &&
+                                tx.status != TransactionStatus.CANCELLED
+                        }
+                    val recalculatedReceivedCents = remainingActiveTxs.sumOf { tx -> tx.effectiveAmountCents }
+                    val latestActiveTxId = selectLatestActiveReimbursementTxId(remainingActiveTxs)
+                    val recalculatedStatus = if (recalculatedReceivedCents == 0L) {
+                        ReimbursementStatus.PENDING_DUE
+                    } else {
+                        FinancialRulesEngine.resolveReimbursementStatus(
+                            amountDueCents = it.amountDueCents,
+                            amountRequestedCents = maxOf(it.amountRequestedCents, recalculatedReceivedCents),
+                            amountReceivedCents = recalculatedReceivedCents
+                        )
+                    }
+                    updatedReimbs.add(
+                        it.copy(
+                            amountReceivedCents = recalculatedReceivedCents,
+                            status = recalculatedStatus,
+                            linkedCashFlowTransactionId = latestActiveTxId,
+                            updatedAtMillis = now
+                        )
+                    )
+                }
+            }
+            mapping.entityType == "trip_entries" -> {
+                val reimbId = mapping.secondaryLocalId ?: "reimb_adx_${tombstone.syncUuid}"
+                val reimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
+                reimb?.let {
+                    updatedReimbs.add(
+                        it.copy(
+                            amountReceivedCents = 0L,
+                            status = ReimbursementStatus.PENDING_DUE,
+                            linkedCashFlowTransactionId = null,
+                            updatedAtMillis = now
+                        )
+                    )
+                }
+            }
+        }
         commitAtomic(dryRun) {
-            cancelledTx?.let { transactionDao.upsert(it) }
-            updatedReimb?.let { reimbursementDao.upsert(it) }
+            txsToUpsert.forEach { transactionDao.upsert(it) }
+            updatedReimbs.forEach { reimbursementDao.upsert(it) }
+            updatedParentMappings.forEach { adxReceiverDao.upsertMapping(it) }
             adxReceiverDao.upsertMapping(updatedMapping)
         }
-        cancelledTx?.let { existingTransactions[it.id] = it }
-        updatedReimb?.let { existingReimbursements[it.id] = it }
+        txsToUpsert.forEach { existingTransactions[it.id] = it }
+        updatedReimbs.forEach { existingReimbursements[it.id] = it }
+        updatedParentMappings.forEach { existingMappings[it.syncUuid] = it }
         existingMappings[tombstone.syncUuid] = updatedMapping
 
         return AdxReceiptItemConfirmationV1(
@@ -3197,6 +3882,25 @@ class AdxReceiverEngine(
         }
         return AdxCanonicalJson.parseMoneyToCents(root, centsKeys, decimalKeys)
     }
+
+    private fun parseExplicitKmRateOnlyCents(p: AdxJsonValue.Obj): Long? =
+        AdxCanonicalJson.parseMoneyToCents(
+            p,
+            centsKeys = listOf(
+                "appliedRatePerKmCents", "applied_rate_per_km_cents",
+                "ratePerKmCents", "rate_per_km_cents",
+                "valuePerKmCents", "value_per_km_cents",
+                "kmRateCents", "km_rate_cents",
+                "rateCents", "rate_cents"
+            ),
+            decimalKeys = listOf(
+                "appliedRatePerKmBrl", "applied_rate_per_km_brl", "appliedRatePerKm",
+                "ratePerKmBrl", "rate_per_km_brl", "ratePerKm", "rate_per_km",
+                "valuePerKmBrl", "value_per_km_brl", "valuePerKm", "value_per_km",
+                "kmRateBrl", "km_rate_brl", "kmRate", "km_rate",
+                "rateBrl", "rate_brl", "rate"
+            )
+        )
 
     private fun parseKmRateCents(p: AdxJsonValue.Obj): Long? =
         AdxCanonicalJson.parseMoneyToCents(
@@ -3739,5 +4443,328 @@ class AdxReceiverEngine(
             overrideStatus = AdxReceiptStatusV1.REJECTED,
             overrideCursor = null
         )
+    }
+
+    private sealed class RevenuePeriodGuardDecision {
+        data object Allowed : RevenuePeriodGuardDecision()
+        data class Conflict(val reason: String) : RevenuePeriodGuardDecision()
+    }
+
+    private suspend fun getAllReimbursementTransactions(
+        reimbId: String,
+        existingTransactions: Map<String, TransactionEntity>,
+        fallbackLinkedTxId: String? = null
+    ): List<TransactionEntity> {
+        val merged = linkedMapOf<String, TransactionEntity>()
+        transactionDao.getByReimbursementId(reimbId).forEach { merged[it.id] = it }
+        existingTransactions.values
+            .filter { it.reimbursementId == reimbId }
+            .forEach { merged[it.id] = it }
+        if (!fallbackLinkedTxId.isNullOrBlank() && fallbackLinkedTxId !in merged) {
+            val fallbackTx = existingTransactions[fallbackLinkedTxId] ?: transactionDao.getById(fallbackLinkedTxId)
+            if (fallbackTx != null && (fallbackTx.reimbursementId == null || fallbackTx.reimbursementId == reimbId)) {
+                merged[fallbackTx.id] = fallbackTx
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private suspend fun getActiveReimbursementTransactions(
+        reimbId: String,
+        existingTransactions: Map<String, TransactionEntity>,
+        fallbackLinkedTxId: String? = null
+    ): List<TransactionEntity> =
+        getAllReimbursementTransactions(reimbId, existingTransactions, fallbackLinkedTxId)
+            .filter {
+                it.type == TransactionType.INCOME &&
+                    it.status != TransactionStatus.CANCELLED
+            }
+
+    private suspend fun getActiveNonHeaderReimbursementTransactions(
+        reimbId: String,
+        headerTxId: String,
+        existingTransactions: Map<String, TransactionEntity>
+    ): List<TransactionEntity> =
+        getActiveReimbursementTransactions(reimbId, existingTransactions)
+            .filter { it.id != headerTxId }
+
+    private fun selectLatestActiveReimbursementTxId(
+        txs: Collection<TransactionEntity>
+    ): String? =
+        txs
+            .filter { it.type == TransactionType.INCOME && it.status != TransactionStatus.CANCELLED }
+            .maxWithOrNull(
+                compareBy<TransactionEntity>(
+                    { FinancialRulesEngine.effectiveDateMillis(it) },
+                    { it.updatedAtMillis },
+                    { it.createdAtMillis },
+                    { it.id }
+                )
+            )
+            ?.id
+
+    /**
+     * Pre-resolves reimbursement relationships for `revenue_entries` BEFORE period protection so:
+     * - Situation A: creating a brand-new KM/Toll obligation tied to a CLOSED/RECONCILED trip/event is blocked.
+     * - Situation B: altering an existing historical obligation (amountDueCents, distanceKm, ratePerKmCents, vehicleId)
+     *   in a CLOSED/RECONCILED period is blocked.
+     * - Situation C: recording an effective cash receipt in an OPEN period for an existing, unaltered obligation
+     *   from a prior CLOSED/RECONCILED period is allowed (protecting the effective receipt competency, not the trip date),
+     *   while receipts dated in a CLOSED/RECONCILED period remain blocked.
+     *
+     * Returns null for non-reimbursement generic service `revenue_entries` so the standard period guard runs unchanged.
+     */
+    private suspend fun evaluateRevenueEntryPeriodGuard(
+        record: AdxEntityRecordV1,
+        prior: AdxEntityMappingEntity?,
+        eventDateMillis: Long,
+        incomingByUuid: Map<String, AdxEntityRecordV1>,
+        existingMappings: Map<String, AdxEntityMappingEntity>,
+        existingPeriods: List<com.example.data.local.FinancialPeriodEntity>,
+        existingVehicles: Map<String, VehicleEntity>,
+        existingTransactions: Map<String, TransactionEntity>,
+        existingVehicleEvents: Map<String, VehicleEventEntity>,
+        existingReimbursements: Map<String, ReimbursementEntity>,
+        revenueKmTripMap: Map<String, String>,
+        revenueDerivedTripMap: Map<String, String>,
+        tripAssociatedTollsMap: Map<String, List<String>>,
+        revenueDirectTollMap: Map<String, List<String>>,
+        tripKmRateConfigMap: Map<String, String>,
+        revenueKmRateConfigMap: Map<String, String>
+    ): RevenuePeriodGuardDecision? {
+        val p = record.payload
+        val priorLinkedKmTripUuid = if (prior?.localTable == "reimbursements" && !prior.localEntityId.startsWith("reimb_toll_adx_")) {
+            val priorReimb = existingReimbursements[prior.localEntityId] ?: reimbursementDao.getById(prior.localEntityId)
+            priorReimb?.vehicleEventId?.removePrefix("ev_adx_")
+                ?: prior.localEntityId.removePrefix("reimb_adx_")
+        } else null
+
+        val linkedKmTripUuid = revenueKmTripMap[record.syncUuid]
+            ?: (if (isKmReimbursementPayload(p)) {
+                revenueDerivedTripMap[record.syncUuid]
+                    ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+            } else null)
+            ?: priorLinkedKmTripUuid
+
+        val linkedTollTripUuid = if (linkedKmTripUuid == null) {
+            revenueDerivedTripMap[record.syncUuid]
+                ?: p.stringOrNull("tripEntryUuid")?.takeIf { it.isNotBlank() }
+                ?: p.stringOrNull("trip_entry_uuid")?.takeIf { it.isNotBlank() }
+        } else null
+
+        val directTolls = revenueDirectTollMap[record.syncUuid].orEmpty()
+        val isPriorTollReimb = prior?.localTable == "reimbursements" && prior.localEntityId.startsWith("reimb_toll_adx_")
+        val isTollReimbursement = linkedKmTripUuid == null && (
+            isPriorTollReimb ||
+            (linkedTollTripUuid != null && (
+                linkedTollTripUuid in tripAssociatedTollsMap ||
+                isTollReimbursementPayload(p) ||
+                incomingByUuid[linkedTollTripUuid]?.let { isWorkTrip(it.payload) } == true ||
+                existingVehicleEvents["ev_adx_$linkedTollTripUuid"]?.tripMode == TripMode.WORK
+            )) ||
+            directTolls.isNotEmpty() ||
+            isTollReimbursementPayload(p)
+        )
+
+        if (linkedKmTripUuid == null && !isTollReimbursement) {
+            return null
+        }
+
+        val obligationDates = linkedSetOf<Long>()
+        val existingReimb: ReimbursementEntity?
+        val headerTxId: String
+        val associatedTolls: List<String>
+
+        if (linkedKmTripUuid != null) {
+            associatedTolls = emptyList()
+            val tripMapping = existingMappings[linkedKmTripUuid]
+            val reimbIdCandidate = prior?.localEntityId
+                ?: tripMapping?.secondaryLocalId
+                ?: "reimb_adx_$linkedKmTripUuid"
+            existingReimb = existingReimbursements[reimbIdCandidate]
+                ?: reimbursementDao.getById(reimbIdCandidate)
+            val vehicleEventId = existingReimb?.vehicleEventId
+                ?: tripMapping?.localEntityId
+                ?: "ev_adx_$linkedKmTripUuid"
+            val linkedEvent = existingVehicleEvents[vehicleEventId]
+                ?: vehicleDao.getEventById(vehicleEventId)
+            linkedEvent?.let { obligationDates.add(it.eventDateMillis) }
+            incomingByUuid[linkedKmTripUuid]?.payload?.let { tripPayload ->
+                obligationDates.add(extractEventDateMillis(tripPayload, eventDateMillis))
+            }
+            if (obligationDates.isEmpty()) {
+                obligationDates.add(existingReimb?.createdAtMillis ?: eventDateMillis)
+            }
+            headerTxId = "tx_km_reimb_$linkedKmTripUuid"
+        } else {
+            associatedTolls = (
+                linkedTollTripUuid?.let { tripAssociatedTollsMap[it] }.orEmpty() + directTolls
+            ).distinct()
+            val reimbId = prior?.localEntityId ?: "reimb_toll_adx_${record.syncUuid}"
+            existingReimb = existingReimbursements[reimbId] ?: reimbursementDao.getById(reimbId)
+            val tripEventId = existingReimb?.vehicleEventId
+                ?: linkedTollTripUuid?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" }
+                ?: associatedTolls.firstOrNull()?.let { existingMappings[it]?.localEntityId ?: "ev_adx_$it" }
+            val linkedEvent = tripEventId?.let { existingVehicleEvents[it] ?: vehicleDao.getEventById(it) }
+            linkedEvent?.let { obligationDates.add(it.eventDateMillis) }
+            linkedTollTripUuid?.let { tripUuid ->
+                incomingByUuid[tripUuid]?.payload?.let { tp ->
+                    obligationDates.add(extractEventDateMillis(tp, eventDateMillis))
+                }
+            }
+            for (tollUuid in associatedTolls) {
+                val tollEventId = existingMappings[tollUuid]?.localEntityId ?: "ev_adx_$tollUuid"
+                val tollEvent = existingVehicleEvents[tollEventId] ?: vehicleDao.getEventById(tollEventId)
+                tollEvent?.let { obligationDates.add(it.eventDateMillis) }
+                incomingByUuid[tollUuid]?.payload?.let { tp ->
+                    obligationDates.add(extractEventDateMillis(tp, eventDateMillis))
+                }
+            }
+            if (obligationDates.isEmpty()) {
+                obligationDates.add(existingReimb?.createdAtMillis ?: eventDateMillis)
+            }
+            headerTxId = "tx_reimb_toll_${record.syncUuid}"
+        }
+
+        val closedObligationGuard = obligationDates
+            .asSequence()
+            .map { FinancialRulesEngine.checkPeriodProtection(it, existingPeriods, manualOverrideApproved = false) }
+            .filterIsInstance<PeriodGuardResult.RequiresManualResolution>()
+            .firstOrNull()
+
+        val rawStatus = (
+            p.stringOrNull("status")
+                ?: p.stringOrNull("state")
+                ?: p.stringOrNull("reimbursementStatus")
+                ?: p.stringOrNull("reimbursement_status")
+                ?: "PENDING"
+            ).uppercase()
+        val explicitReceivedCents = parseReimbursementReceivedCents(p)
+        val hasExplicitReceiptIntent = (explicitReceivedCents != null && explicitReceivedCents > 0L) ||
+            rawStatus in setOf("RECEIVED", "RECEBIDO", "PAID", "SETTLED", "COMPENSATED", "CONSOLIDATED")
+        val existingHeaderTx = existingTransactions[headerTxId] ?: transactionDao.getById(headerTxId)
+        val effectiveReceiptDate = extractReceivedAtMillis(p, null)
+            ?: existingHeaderTx?.settlementDateMillis
+            ?: eventDateMillis
+
+        if (closedObligationGuard != null) {
+            // Situação A — Criação de obrigação nova em período fechado/conciliado
+            if (existingReimb == null) {
+                return RevenuePeriodGuardDecision.Conflict(
+                    "Criação de obrigação de reembolso bloqueada em período fechado (${closedObligationGuard.periodKey}): ${closedObligationGuard.reason}"
+                )
+            }
+
+            // Situação B — Alteração de obrigação histórica existente em período fechado/conciliado
+            val explicitPlannedCents = parseRevenueAmountCents(p)
+                ?: extractNestedKmReimbursementObject(p)?.let { parseRevenueAmountCents(it) }
+            val explicitVehicleUuid = (p.stringOrNull("vehicleUuid") ?: p.stringOrNull("vehicle_uuid"))?.takeIf { it.isNotBlank() }
+            val vehicleAltered = explicitVehicleUuid != null &&
+                resolveLocalVehicleId(explicitVehicleUuid, existingMappings, existingVehicles) != existingReimb.vehicleId
+
+            val obligationAltered = if (linkedKmTripUuid != null) {
+                val explicitDistanceKm = (
+                    p.decimalOrNull("distanceKm")
+                        ?: p.decimalOrNull("distance_km")
+                        ?: p.decimalOrNull("reimbursableDistanceKm")
+                        ?: p.decimalOrNull("reimbursable_distance_km")
+                    )?.toDouble()
+                val distanceAltered = explicitDistanceKm != null &&
+                    kotlin.math.abs(explicitDistanceKm - existingReimb.distanceKm) > 0.0001
+                val explicitRevRateCents = parseExplicitKmRateOnlyCents(p)
+                val kmRateConfigUuid = p.stringOrNull("kmRateConfigUuid")?.takeIf { it.isNotBlank() }
+                    ?: p.stringOrNull("km_rate_config_uuid")?.takeIf { it.isNotBlank() }
+                    ?: revenueKmRateConfigMap[record.syncUuid]
+                val configRateCents = kmRateConfigUuid?.let { cfgUuid ->
+                    resolveRateFromKmConfigMapping(existingMappings[cfgUuid])
+                        ?: incomingByUuid[cfgUuid]?.let { parseKmRateCents(it.payload) }
+                }
+                val incomingRateCents = explicitRevRateCents ?: configRateCents
+                val rateAltered = incomingRateCents != null && incomingRateCents != existingReimb.ratePerKmCents
+                val amountDueAltered = when {
+                    explicitPlannedCents != null && explicitPlannedCents > 0L ->
+                        explicitPlannedCents != existingReimb.amountDueCents
+                    explicitDistanceKm != null || incomingRateCents != null -> {
+                        val candidateDue = FinancialRulesEngine.calculateReimbursementDueCents(
+                            tripMode = TripMode.WORK,
+                            distanceKm = explicitDistanceKm ?: existingReimb.distanceKm,
+                            ratePerKmCents = incomingRateCents ?: existingReimb.ratePerKmCents
+                        )
+                        candidateDue > 0L && candidateDue != existingReimb.amountDueCents
+                    }
+                    else -> false
+                }
+                amountDueAltered || distanceAltered || rateAltered || vehicleAltered
+            } else {
+                val sumTollsCents = associatedTolls.sumOf { tollUuid ->
+                    val fromIncoming = incomingByUuid[tollUuid]?.payload?.let { tp -> parseTollAmountCents(tp) }
+                    val mappedEventId = existingMappings[tollUuid]?.localEntityId ?: "ev_adx_$tollUuid"
+                    fromIncoming ?: existingVehicleEvents[mappedEventId]?.totalAmountCents ?: 0L
+                }
+                val amountDueAltered = when {
+                    explicitPlannedCents != null && explicitPlannedCents > 0L ->
+                        explicitPlannedCents != existingReimb.amountDueCents
+                    sumTollsCents > 0L ->
+                        sumTollsCents != existingReimb.amountDueCents
+                    else -> false
+                }
+                amountDueAltered || vehicleAltered
+            }
+
+            if (obligationAltered) {
+                return RevenuePeriodGuardDecision.Conflict(
+                    "Alteração de obrigação histórica bloqueada em período fechado (${closedObligationGuard.periodKey}): ${closedObligationGuard.reason}"
+                )
+            }
+
+            // Situação C — Obrigação inalterada: permitir somente recebimento efetivo em período OPEN
+            if (!hasExplicitReceiptIntent) {
+                return RevenuePeriodGuardDecision.Conflict(
+                    "Alteração sem recebimento efetivo bloqueada em período fechado (${closedObligationGuard.periodKey}): ${closedObligationGuard.reason}"
+                )
+            }
+
+            val liquidationDates = linkedSetOf(effectiveReceiptDate)
+            if (existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED) {
+                liquidationDates.add(FinancialRulesEngine.effectiveDateMillis(existingHeaderTx))
+            }
+            for (liqDate in liquidationDates) {
+                val liqGuard = FinancialRulesEngine.checkPeriodProtection(
+                    targetDateMillis = liqDate,
+                    periods = existingPeriods,
+                    manualOverrideApproved = false
+                )
+                if (liqGuard is PeriodGuardResult.RequiresManualResolution) {
+                    return RevenuePeriodGuardDecision.Conflict(liqGuard.reason)
+                }
+            }
+            return RevenuePeriodGuardDecision.Allowed
+        }
+
+        // Obrigação em período OPEN: proteger data do evento, data efetiva do recebimento e eventual transação de cabeçalho existente
+        val openObligationDates = linkedSetOf(eventDateMillis)
+        extractReceivedAtMillis(p, null)?.let { openObligationDates.add(it) }
+        (p.longOrNull("changedAt") ?: p.longOrNull("changed_at"))?.let { openObligationDates.add(it) }
+        extractDueDateMillisOrNull(p)?.let { dueMs ->
+            val inferredStatus = parseStatus(p, TransactionStatus.PLANNED)
+            if (inferredStatus != TransactionStatus.SETTLED) {
+                openObligationDates.add(dueMs)
+            }
+        }
+        if (existingHeaderTx != null && existingHeaderTx.status != TransactionStatus.CANCELLED) {
+            openObligationDates.add(FinancialRulesEngine.effectiveDateMillis(existingHeaderTx))
+        }
+        for (targetDate in openObligationDates) {
+            val guard = FinancialRulesEngine.checkPeriodProtection(
+                targetDateMillis = targetDate,
+                periods = existingPeriods,
+                manualOverrideApproved = false
+            )
+            if (guard is PeriodGuardResult.RequiresManualResolution) {
+                return RevenuePeriodGuardDecision.Conflict(guard.reason)
+            }
+        }
+        return RevenuePeriodGuardDecision.Allowed
     }
 }

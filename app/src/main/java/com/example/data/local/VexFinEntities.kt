@@ -41,7 +41,8 @@ data class CategoryEntity(
     val iconKey: String,
     val colorHex: Long,
     val isVehicleCategory: Boolean = false,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val isArchived: Boolean = false
 )
 
 @Entity(
@@ -156,7 +157,10 @@ data class FinancialPeriodEntity(
 
 @Entity(
     tableName = "audit_logs",
-    indices = [Index(value = ["timestampMillis"])]
+    indices = [
+        Index(value = ["timestampMillis"]),
+        Index(value = ["entityType", "entityId"])
+    ]
 )
 data class AuditLogEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
