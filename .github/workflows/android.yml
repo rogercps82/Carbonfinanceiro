@@ -131,6 +131,14 @@ jobs:
           ls -la ./gradlew
           ./gradlew --version
 
+      - name: 7b. Cache Robolectric Maven Artifacts (~/.m2/repository)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-m2-
+
       - name: 8. Run Unit Tests (./gradlew test)
         run: ./gradlew test --stacktrace
 
