@@ -146,6 +146,7 @@ fun VexFinApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val adxReceiverState by viewModel.adxReceiverState.collectAsStateWithLifecycle()
+    val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
     val colors = LocalVexFinColors.current
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -460,6 +461,16 @@ fun VexFinApp(
                                 onDeleteTransaction = ::requestDeleteTransaction,
                                 onOpenHistory = { tx -> historyTransaction = tx },
                                 onSelectMonthYear = viewModel::selectMonthYear,
+                                backupUiState = backupUiState,
+                                onStartBackupExport = viewModel::startVexFinBackupExport,
+                                onCompleteBackupExport = viewModel::completeVexFinBackupExport,
+                                onCancelBackupExport = viewModel::onVexFinBackupExportCancelled,
+                                onStartBackupRestoreSelect = viewModel::startVexFinBackupRestoreSelection,
+                                onInspectBackupSource = viewModel::inspectVexFinBackupSource,
+                                onCancelBackupRestoreSelect = viewModel::onVexFinBackupRestoreSelectionCancelled,
+                                onConfirmBackupRestore = viewModel::confirmVexFinBackupRestore,
+                                onCancelBackupRestorePreview = viewModel::cancelVexFinBackupRestorePreview,
+                                onDismissBackupStatus = viewModel::dismissVexFinBackupStatus,
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }

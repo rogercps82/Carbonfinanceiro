@@ -12,9 +12,14 @@ import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
+import com.example.data.backup.VexFinBackupManager
 import com.example.data.local.VexFinDatabase
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.OperationResult
+import com.example.ui.backup.VexFinBackupUiController
+import com.example.ui.backup.VexFinBackupUiState
+import com.example.ui.backup.VexFinSafReadSource
+import com.example.ui.backup.VexFinSafWriteTarget
 import com.example.domain.model.AccountType
 import com.example.domain.model.AdvancedFinancialReport
 import com.example.domain.model.AdvancedReportFilter
@@ -126,6 +131,25 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         )
     )
     val adxReceiverState: StateFlow<AdxReceiverUiState> = _adxReceiverState.asStateFlow()
+
+    private val backupManager: VexFinBackupManager = VexFinBackupManager.create(
+        context = application,
+        database = database,
+        adxTrustStore = trustStore
+    )
+
+    private val backupController = VexFinBackupUiController(
+        backupManager = backupManager,
+        onRestoreSucceeded = {
+            // Room Flows automatically refresh all financial screens without recreating the DB.
+            // Refresh only non-Room public ADX pairing fingerprint cached in memory.
+            _adxReceiverState.value = _adxReceiverState.value.copy(
+                trustedAutovexFingerprint = repository.getTrustedAutovexKeyFingerprint()
+            )
+            _feedback.value = "Backup restaurado com sucesso. Interface atualizada automaticamente."
+        }
+    )
+    val backupUiState: StateFlow<VexFinBackupUiState> = backupController.uiState
 
     private val _periodFilter = MutableStateFlow(FinancialPeriodFilter())
     private val _reportFilter = MutableStateFlow(AdvancedReportFilter())
@@ -280,6 +304,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             repository.ensureStructuralDefaults()
+        }
+        viewModelScope.launch {
+            backupManager.recoverPendingAttachmentPromotionIfNeeded()
         }
     }
 
@@ -904,6 +931,54 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repository.clearDemoDataset()
             _feedback.value = "Dados demonstrativos removidos."
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 3: Full Backup & Restore (.vexfin) SAF UI Actions
+    // -------------------------------------------------------------------------
+
+    fun startVexFinBackupExport() {
+        viewModelScope.launch {
+            backupController.startExportPreparation()
+        }
+    }
+
+    fun completeVexFinBackupExport(target: VexFinSafWriteTarget) {
+        viewModelScope.launch {
+            backupController.completeExportToSafTarget(target)
+        }
+    }
+
+    fun onVexFinBackupExportCancelled() {
+        backupController.onExportCancelled()
+    }
+
+    fun startVexFinBackupRestoreSelection() {
+        backupController.beginRestoreFileSelection()
+    }
+
+    fun inspectVexFinBackupSource(source: VexFinSafReadSource) {
+        viewModelScope.launch {
+            backupController.inspectSelectedRestoreSource(source)
+        }
+    }
+
+    fun onVexFinBackupRestoreSelectionCancelled() {
+        backupController.onRestoreSelectionCancelled()
+    }
+
+    fun confirmVexFinBackupRestore(explicitOverwriteConfirmation: Boolean) {
+        viewModelScope.launch {
+            backupController.executePendingRestore(explicitOverwriteConfirmation)
+        }
+    }
+
+    fun cancelVexFinBackupRestorePreview() {
+        backupController.cancelPendingRestore()
+    }
+
+    fun dismissVexFinBackupStatus() {
+        backupController.dismissTerminalState()
     }
 
     private fun <T> handleResult(result: OperationResult<T>) {

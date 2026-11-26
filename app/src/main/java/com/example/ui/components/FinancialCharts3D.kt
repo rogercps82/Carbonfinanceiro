@@ -290,7 +290,8 @@ fun CategoryExpenseHorizontalBarChart(
     }
 
     AnimatedContent(
-        targetState = items.isEmpty(),
+        targetState = items,
+        contentKey = { it.isEmpty() },
         transitionSpec = {
             (fadeIn(tween(300, easing = FastOutSlowInEasing)) +
                 slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 12 }) togetherWith
@@ -305,8 +306,8 @@ fun CategoryExpenseHorizontalBarChart(
                     stiffness = Spring.StiffnessMediumLow
                 )
             )
-    ) { isEmpty ->
-        if (isEmpty) {
+    ) { animatedItems ->
+        if (animatedItems.isEmpty()) {
             DebossedWellBox(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -325,13 +326,13 @@ fun CategoryExpenseHorizontalBarChart(
                 }
             }
         } else {
-            val maxAmountCents = items.maxOf { it.amountCents }.coerceAtLeast(1L)
+            val maxAmountCents = (animatedItems.maxOfOrNull { it.amountCents } ?: 1L).coerceAtLeast(1L)
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items.forEachIndexed { index, item ->
+                animatedItems.forEachIndexed { index, item ->
                     key(item.categoryId) {
                         AnimatedExpenseClassBarRow(
                             item = item,
@@ -548,7 +549,7 @@ private fun AnimatedExpenseClassBarRow(
                 val sweepWidth = (barW * 0.36f).coerceAtLeast(24.dp.toPx())
                 val sweepCenterX = -sweepWidth * 0.5f + (barW + sweepWidth) * sweepProgress
                 val startX = (sweepCenterX - sweepWidth / 2f).coerceIn(0f, barW)
-                val endX = (sweepCenterX + sweepWidth / 2f).coerceIn(startX + 1f, barW)
+                val endX = (sweepCenterX + sweepWidth / 2f).coerceIn(startX, barW)
                 if (endX > startX + 2f) {
                     drawRoundRect(
                         brush = Brush.horizontalGradient(

@@ -82,6 +82,7 @@ abstract class VexFinDatabase : RoomDatabase() {
     abstract fun auditLogDao(): AuditLogDao
     abstract fun adxImportDao(): AdxImportDao
     abstract fun adxReceiverDao(): AdxReceiverDao
+    abstract fun backupDao(): VexFinBackupDao
 
     companion object {
         const val DATABASE_NAME = "vexfin_independent.db"

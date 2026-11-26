@@ -102,6 +102,10 @@ import com.example.ui.components.ReportDateRangeDialog
 import com.example.ui.components.ReportExportDialog
 import com.example.ui.components.ReportTransactionInspectDialog
 import com.example.ui.components.SteelAccent
+import com.example.ui.backup.VexFinBackupUiState
+import com.example.ui.backup.VexFinSafReadSource
+import com.example.ui.backup.VexFinSafWriteTarget
+import com.example.ui.components.VexFinBackupSection
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.viewmodel.AdxReceiverUiState
@@ -118,7 +122,8 @@ internal enum class ReportTab(val label: String) {
     PROJECTION("Projeção"),
     RECURRING_TOP("Recorrentes & Top"),
     VEHICLES_REIMB("Veículos & Reemb."),
-    INDICATORS_ADX("Indicadores & ADX")
+    INDICATORS_ADX("Indicadores & ADX"),
+    BACKUP_RESTORE("Backup & Restauração")
 }
 
 internal fun defaultPdfSectionsForReportTab(tab: ReportTab): List<PdfReportSection> = when (tab) {
@@ -129,6 +134,7 @@ internal fun defaultPdfSectionsForReportTab(tab: ReportTab): List<PdfReportSecti
     ReportTab.RECURRING_TOP -> listOf(PdfReportSection.RECURRING, PdfReportSection.TOP_EXPENSES)
     ReportTab.VEHICLES_REIMB -> listOf(PdfReportSection.REIMBURSEMENTS_VEHICLES)
     ReportTab.INDICATORS_ADX -> listOf(PdfReportSection.HISTORICAL_INDICATORS)
+    ReportTab.BACKUP_RESTORE -> listOf(PdfReportSection.DRE, PdfReportSection.CATEGORIES)
 }
 
 private data class CategoryDrillDownSelection(
@@ -160,6 +166,16 @@ fun ReportsAdxScreen(
     onDeleteTransaction: (TransactionEntity) -> Unit = {},
     onOpenHistory: (TransactionEntity) -> Unit = {},
     onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
+    backupUiState: VexFinBackupUiState = VexFinBackupUiState.Idle,
+    onStartBackupExport: () -> Unit = {},
+    onCompleteBackupExport: (VexFinSafWriteTarget) -> Unit = {},
+    onCancelBackupExport: () -> Unit = {},
+    onStartBackupRestoreSelect: () -> Unit = {},
+    onInspectBackupSource: (VexFinSafReadSource) -> Unit = {},
+    onCancelBackupRestoreSelect: () -> Unit = {},
+    onConfirmBackupRestore: (Boolean) -> Unit = {},
+    onCancelBackupRestorePreview: () -> Unit = {},
+    onDismissBackupStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -364,7 +380,7 @@ fun ReportsAdxScreen(
             item {
                 Column {
                     EngravedLabel(
-                        text = "RELATÓRIOS AVANÇADOS • AUDITORIA • PROTOCOLO ADX",
+                        text = "RELATÓRIOS AVANÇADOS • AUDITORIA • ADX • BACKUP",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.telemetryCyan
                     )
@@ -1043,6 +1059,23 @@ fun ReportsAdxScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                ReportTab.BACKUP_RESTORE -> {
+                    item(key = "vexfin_backup_restore_section") {
+                        VexFinBackupSection(
+                            uiState = backupUiState,
+                            onStartExport = onStartBackupExport,
+                            onExportTargetSelected = onCompleteBackupExport,
+                            onExportCancelled = onCancelBackupExport,
+                            onStartRestoreSelect = onStartBackupRestoreSelect,
+                            onRestoreSourceSelected = onInspectBackupSource,
+                            onRestoreSelectCancelled = onCancelBackupRestoreSelect,
+                            onConfirmRestore = onConfirmBackupRestore,
+                            onCancelRestorePreview = onCancelBackupRestorePreview,
+                            onDismissStatus = onDismissBackupStatus
+                        )
                     }
                 }
             }
