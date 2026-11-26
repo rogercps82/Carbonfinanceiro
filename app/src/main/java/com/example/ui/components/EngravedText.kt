@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,7 +95,9 @@ fun EngravedText(
             maxLines = maxLines,
             overflow = overflow,
             textAlign = textAlign,
-            modifier = Modifier.offset(x = 1.0.dp, y = 1.1.dp)
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .offset(x = 1.0.dp, y = 1.1.dp)
         )
         // 2. Upper-left deep dark carved recess shadow (pronounced debossed upper wall)
         Text(
@@ -103,7 +106,9 @@ fun EngravedText(
             maxLines = maxLines,
             overflow = overflow,
             textAlign = textAlign,
-            modifier = Modifier.offset(x = (-1.1).dp, y = (-1.2).dp)
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .offset(x = (-1.1).dp, y = (-1.2).dp)
         )
         // 3. Crisp legible engraved face
         Text(
@@ -276,7 +281,9 @@ fun EngravedLabel(
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
-            modifier = Modifier.offset(x = 0.5.dp, y = 0.6.dp)
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .offset(x = 0.5.dp, y = 0.6.dp)
         )
         Text(
             text = text,
@@ -284,7 +291,9 @@ fun EngravedLabel(
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
-            modifier = Modifier.offset(x = (-0.5).dp, y = (-0.6).dp)
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .offset(x = (-0.5).dp, y = (-0.6).dp)
         )
         Text(
             text = text,
