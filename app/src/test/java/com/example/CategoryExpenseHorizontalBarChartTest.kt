@@ -288,7 +288,9 @@ class CategoryExpenseHorizontalBarChartTest {
             activeItems = aprItems
             activeKey = aprKey
         }
-        composeTestRule.mainClock.advanceTimeBy(450L)
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(350L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("expense_bar_cat-food").assertIsDisplayed()
 
@@ -308,7 +310,9 @@ class CategoryExpenseHorizontalBarChartTest {
             activeItems = aprItems
             activeKey = aprKey
         }
-        composeTestRule.mainClock.advanceTimeBy(450L)
+        composeTestRule.mainClock.advanceTimeBy(100L)
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(350L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("expense_bar_cat-food").assertIsDisplayed()
     }
