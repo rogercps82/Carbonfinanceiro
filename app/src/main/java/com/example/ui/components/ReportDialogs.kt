@@ -141,20 +141,14 @@ fun ReportDateRangeDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                val fieldColors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.telemetryCyan,
-                    unfocusedBorderColor = colors.steelHighlight.copy(alpha = 0.4f),
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary,
-                    focusedLabelColor = colors.telemetryCyan,
-                    unfocusedLabelColor = colors.textMuted
-                )
+                val fieldColors = vexFinMetallicTextFieldColors(colors.telemetryCyan)
 
                 OutlinedTextField(
                     value = startText,
                     onValueChange = { startText = it; errorMessage = null },
                     label = { Text("Data Inicial (dd/MM/aaaa)") },
                     singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
                     colors = fieldColors,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -166,6 +160,7 @@ fun ReportDateRangeDialog(
                     onValueChange = { endText = it; errorMessage = null },
                     label = { Text("Data Final (dd/MM/aaaa)") },
                     singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
                     colors = fieldColors,
                     modifier = Modifier
                         .fillMaxWidth()

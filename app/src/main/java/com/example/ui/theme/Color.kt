@@ -4,52 +4,54 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Core Obsidian & Carbon Fiber Surface Hierarchy
-val ObsidianVoid = Color(0xFF060709)
-val CarbonBase = Color(0xFF0A0C10)
+// Core Executive Obsidian & Graphite Canvas Hierarchy
+val ObsidianVoid = Color(0xFF0A0C10)
+val CarbonBase = Color(0xFF0D1015)
 val CarbonWeaveLight = Color(0xFF171B22)
-val CarbonWeaveMid = Color(0xFF101319)
-val CarbonWeaveDark = Color(0xFF07080B)
+val CarbonWeaveMid = Color(0xFF11151B)
+val CarbonWeaveDark = Color(0xFF0B0D12)
 
-// Graphite Secondary Panels (Deep Stealth Charcoal)
-val GraphiteDeep = Color(0xFF101318)
-val GraphiteSurface = Color(0xFF161A21)
-val GraphiteElevated = Color(0xFF1E232C)
+// Recessed Wells & Secondary Graphite Surfaces (Subtle functional debossing, never pitch-black)
+val GraphiteDeep = Color(0xFF11141A)
+val GraphiteSurface = Color(0xFF161A22)
+val GraphiteElevated = Color(0xFF1E232D)
 
-// Brushed Steel Metallic Plate Stops (Global Dark Titanium / Gunmetal Brushed Steel)
-val SteelHighlightEdge = Color(0xFF8E9AAF)
-val SteelLight = Color(0xFF272C35)
-val SteelSheenMid = Color(0xFF21262F)
-val SteelMid = Color(0xFF1B1F27)
-val SteelCore = Color(0xFF14181F)
-val SteelDark = Color(0xFF0E1116)
-val SteelUndercut = Color(0xFF050608)
+// Executive Brushed-Graphite Card & Control Surfaces (Uniform, flat, refined)
+val SteelHighlightEdge = Color(0xFF3A4352)
+val SteelLight = Color(0xFF232934)
+val SteelSheenMid = Color(0xFF1C212B)
+val SteelMid = Color(0xFF181C24)
+val SteelCore = Color(0xFF151921)
+val SteelDark = Color(0xFF12161D)
+val SteelUndercut = Color(0xFF090B0E)
 val SteelGrainLight = Color(0xFFFFFFFF)
 val SteelGrainDark = Color(0xFF000000)
 
-// Financial Semantic Signals (High-Contrast Tech Precision)
-val TechEmerald = Color(0xFF00E676)
-val TechEmeraldBright = Color(0xFF4CFF9F)
-val TechEmeraldDim = Color(0xFF0D4A2C)
-val TechEmeraldGlow = Color(0x5500E676)
+// Financial Semantic Signals (Sober, High-Contrast Executive Palette — Zero Neon)
+// Executive Emerald Green for income and positive results
+val TechEmerald = Color(0xFF34C77B)
+val TechEmeraldBright = Color(0xFF5AD996)
+val TechEmeraldDim = Color(0xFF143324)
+val TechEmeraldGlow = Color(0x2434C77B)
 
-val PrecisionCrimson = Color(0xFFFF4557)
-val PrecisionCrimsonBright = Color(0xFFFF7A87)
-val PrecisionCrimsonDim = Color(0xFF521720)
-val PrecisionCrimsonGlow = Color(0x55FF4557)
+// Executive Crimson Red for expenses and negative results
+val PrecisionCrimson = Color(0xFFE55360)
+val PrecisionCrimsonBright = Color(0xFFF27B85)
+val PrecisionCrimsonDim = Color(0xFF3A181D)
+val PrecisionCrimsonGlow = Color(0x24E55360)
 
-// Secondary Indicators (Planned / Pending / Reimbursement / ADX)
-val TitaniumAmber = Color(0xFFF5B041)
-val TitaniumAmberDim = Color(0xFF4A3512)
-val TelemetryCyan = Color(0xFF38BDF8)
-val TelemetryCyanDim = Color(0xFF10374D)
+// Executive Secondary & Technical Signals (Pending / Reimbursement / Neutral Reference)
+val TitaniumAmber = Color(0xFFDDA94B)
+val TitaniumAmberDim = Color(0xFF362A14)
+val TelemetryCyan = Color(0xFF5EA8DC)
+val TelemetryCyanDim = Color(0xFF162C3D)
 
-// Engraved Typography Colors
-val SilverPrimary = Color(0xFFE9EEF5)
-val SilverSecondary = Color(0xFFA6B1C0)
-val SilverMuted = Color(0xFF727D8E)
-val EngravedShadowDark = Color(0xE6050608)
-val EngravedCatchLight = Color(0x40D7E2F0)
+// High-Contrast Executive Typography (Crisp White & Legible Cool-Slate Grays)
+val SilverPrimary = Color(0xFFF4F6FA)
+val SilverSecondary = Color(0xFFB5BFCE)
+val SilverMuted = Color(0xFF8894A8)
+val EngravedShadowDark = Color(0x6606080C)
+val EngravedCatchLight = Color(0x14DCE5F2)
 
 @Immutable
 data class VexFinExtendedColors(
@@ -79,7 +81,15 @@ data class VexFinExtendedColors(
     val textSecondary: Color = SilverSecondary,
     val textMuted: Color = SilverMuted,
     val engravedDarkShadow: Color = EngravedShadowDark,
-    val engravedLightLip: Color = EngravedCatchLight
+    val engravedLightLip: Color = EngravedCatchLight,
+    // Executive structural borders
+    val cardBorder: Color = Color(0xFF2B323F),
+    val cardBorderElevated: Color = Color(0xFF394252),
+    val wellBackground: Color = Color(0xFF10141B),
+    val wellBorder: Color = Color(0xFF242B37),
+    val buttonSurface: Color = Color(0xFF202631),
+    val buttonSurfacePressed: Color = Color(0xFF161A22),
+    val buttonBorder: Color = Color(0xFF353E4E)
 )
 
 val LocalVexFinColors = staticCompositionLocalOf { VexFinExtendedColors() }

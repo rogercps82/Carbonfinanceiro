@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -308,7 +306,7 @@ fun AdxImportDialog(
                         DebossedWellBox(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(asymmetricChamferShape(10.dp))
                                 .clickable { showIssueDetails = !showIssueDetails },
                             cornerRadius = 12.dp,
                             accent = SteelAccent.AMBER,
@@ -398,23 +396,24 @@ fun AdxImportDialog(
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         MetallicButton(
                             text = "Cancelar",
                             tone = FinancialTone.NEUTRAL,
                             enabled = !isBusy,
                             onClick = onDismiss,
-                            modifier = Modifier.weight(0.9f)
+                            modifier = Modifier.weight(1f)
                         )
                         MetallicButton(
-                            text = "Confirmar Importação",
+                            text = "Confirmar",
                             icon = Icons.Default.VerifiedUser,
                             tone = FinancialTone.POSITIVE,
                             enabled = !isBusy && (preview?.canConfirmImport == true),
                             onClick = onConfirmImport,
                             modifier = Modifier
-                                .weight(1.3f)
+                                .weight(1f)
                                 .testTag("adx_confirm_import_btn")
                         )
                     }
@@ -673,12 +672,8 @@ fun AdxTrustPairingDialog(
                             label = { Text("Chave Pública ECDSA P-256 (Base64 ou PEM)") },
                             minLines = 3,
                             maxLines = 5,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = colors.telemetryCyan,
-                                unfocusedBorderColor = colors.steelHighlight.copy(alpha = 0.45f),
-                                focusedTextColor = colors.textPrimary,
-                                unfocusedTextColor = colors.textPrimary
-                            ),
+                            shape = asymmetricChamferShape(8.dp),
+                            colors = vexFinMetallicTextFieldColors(colors.telemetryCyan),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("adx_autovex_pubkey_input")

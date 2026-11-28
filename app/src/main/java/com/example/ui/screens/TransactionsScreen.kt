@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
@@ -75,6 +74,7 @@ import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.viewmodel.FinanceUiState
@@ -134,18 +134,24 @@ fun TransactionsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         EngravedLabel(
                             text = "RECEITAS • DESPESAS • FLUXO",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
+                            color = colors.telemetryCyan,
+                            autoSize = true
                         )
                         EngravedText(
                             text = "Lançamentos",
-                            style = MaterialTheme.typography.headlineLarge
+                            style = MaterialTheme.typography.headlineLarge,
+                            autoSize = true
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         MetallicButton(
                             text = "+ Rec",
                             tone = FinancialTone.POSITIVE,
@@ -280,10 +286,16 @@ fun TransactionsScreen(
                             }
                             else -> {
                                 JustifiedKeyValueRow(
-                                    label = "Entradas / Saídas efetivas (lista)",
-                                    value = "${CurrencyFormatter.formatCents(filterResult.effectiveIncomeCents)} / ${CurrencyFormatter.formatCents(filterResult.effectiveExpenseCents)}",
+                                    label = "Entradas efetivas (lista)",
+                                    value = CurrencyFormatter.formatCents(filterResult.effectiveIncomeCents),
                                     valueStyle = NumericCompactStyle,
-                                    valueTone = if (filterResult.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+                                    valueTone = FinancialTone.POSITIVE
+                                )
+                                JustifiedKeyValueRow(
+                                    label = "Saídas efetivas (lista)",
+                                    value = CurrencyFormatter.formatCents(filterResult.effectiveExpenseCents),
+                                    valueStyle = NumericCompactStyle,
+                                    valueTone = FinancialTone.NEGATIVE
                                 )
                             }
                         }
@@ -489,7 +501,8 @@ private fun TransactionMetallicRow(
                 EngravedLabel(
                     text = "$categoryName • $accountName • ${CurrencyFormatter.formatShortDate(tx.competencyDateMillis)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
+                    color = colors.textMuted,
+                    autoSize = true
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
@@ -497,7 +510,7 @@ private fun TransactionMetallicRow(
                 Column(horizontalAlignment = Alignment.End) {
                     val signedCents = if (tx.type == TransactionType.EXPENSE) -tx.plannedAmountCents else tx.plannedAmountCents
                     DebossedWellBox(
-                        modifier = Modifier.width(120.dp),
+                        modifier = Modifier.widthIn(min = 114.dp, max = 148.dp),
                         cornerRadius = 10.dp,
                         accent = accent,
                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
@@ -529,7 +542,7 @@ private fun TransactionMetallicRow(
                     DropdownMenu(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false },
-                        modifier = Modifier.background(colors.graphiteElevated)
+                        modifier = Modifier.background(colors.graphiteSurface)
                     ) {
                         DropdownMenuItem(
                             text = { Text("Editar", color = colors.textPrimary) },
@@ -640,7 +653,7 @@ private fun StatusTagPill(status: TransactionStatus) {
     }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(asymmetricChamferShape(5.dp))
             .background(bg)
             .padding(horizontal = 7.dp, vertical = 2.dp)
     ) {

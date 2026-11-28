@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -32,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -88,16 +86,10 @@ fun CompetenceSelectorPlate(
         PeriodStatus.CLOSED -> Triple("FECHADO", colors.warningAmberDim, colors.warningAmber)
     }
 
-    MetallicSteelCard(
-        modifier = modifier.testTag("competence_selector_plate"),
-        cornerRadius = 16.dp,
-        accent = when (periodStatus) {
-            PeriodStatus.CLOSED -> SteelAccent.AMBER
-            PeriodStatus.RECONCILED -> SteelAccent.CYAN
-            PeriodStatus.OPEN -> SteelAccent.NONE
-        },
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-    ) {
+    val badgeShape = symmetricalChamferShape(5.dp)
+    val pickerBtnShape = symmetricalChamferShape(7.dp)
+
+    val plateContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -115,21 +107,22 @@ fun CompetenceSelectorPlate(
                 if (isPartialCurrentMonth) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(badgeShape)
                             .background(colors.warningAmberDim)
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                             .testTag("ongoing_month_badge")
                     ) {
                         EngravedLabel(
-                            text = "MÊS EM ANDAMENTO",
+                            text = "EM ANDAMENTO",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.warningAmber
+                            color = colors.warningAmber,
+                            autoSize = true
                         )
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(badgeShape)
                         .background(statusBadge.second)
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                         .testTag("competence_status_badge")
@@ -137,7 +130,8 @@ fun CompetenceSelectorPlate(
                     EngravedLabel(
                         text = statusBadge.first,
                         style = MaterialTheme.typography.labelSmall,
-                        color = statusBadge.third
+                        color = statusBadge.third,
+                        autoSize = true
                     )
                 }
             }
@@ -145,11 +139,7 @@ fun CompetenceSelectorPlate(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        DebossedWellBox(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 12.dp,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-        ) {
+        val stepperContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -174,7 +164,7 @@ fun CompetenceSelectorPlate(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(pickerBtnShape)
                         .clickable { showPicker = true }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .testTag("competence_picker_btn")
@@ -208,7 +198,21 @@ fun CompetenceSelectorPlate(
                 }
             }
         }
+
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 7.dp,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            content = stepperContent
+        )
     }
+
+    MetallicSteelCard(
+        modifier = modifier.testTag("competence_selector_plate"),
+        cornerRadius = 10.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        content = plateContent
+    )
 
     if (showPicker) {
         MonthYearPickerDialog(
@@ -610,14 +614,8 @@ fun PeriodConferenceDialog(
                     label = { Text("Observação da conferência (opcional)") },
                     singleLine = false,
                     maxLines = 3,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.telemetryCyan,
-                        unfocusedBorderColor = colors.steelLight,
-                        focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary,
-                        focusedLabelColor = colors.telemetryCyan,
-                        unfocusedLabelColor = colors.textSecondary
-                    ),
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = vexFinMetallicTextFieldColors(colors.telemetryCyan),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("period_conference_note_input")
@@ -736,14 +734,8 @@ fun ReopenPeriodDialog(
                 placeholder = { Text("Ex.: Ajuste de lançamento pendente ou fatura revisada") },
                 singleLine = false,
                 maxLines = 3,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.warningAmber,
-                    unfocusedBorderColor = colors.steelLight,
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary,
-                    focusedLabelColor = colors.warningAmber,
-                    unfocusedLabelColor = colors.textSecondary
-                ),
+                shape = asymmetricChamferShape(8.dp),
+                colors = vexFinMetallicTextFieldColors(colors.warningAmber),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("period_reopen_reason_input")

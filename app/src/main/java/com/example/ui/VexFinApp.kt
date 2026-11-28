@@ -18,13 +18,17 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +39,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Analytics
@@ -64,11 +67,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -97,6 +110,13 @@ import com.example.ui.components.PeriodConflictResolutionDialog
 import com.example.ui.components.ProtectedTransactionDialog
 import com.example.ui.components.TransactionHistoryDialog
 import com.example.ui.components.TransferDialog
+import com.example.ui.components.asymmetricChamferShape
+import com.example.ui.components.buildSymmetricalChamferPath
+import com.example.ui.components.buildTopLeftHighlightPath
+import com.example.ui.components.drawCenteredChamferExtrusionAndShadow
+import com.example.ui.components.drawMachinedCornerScrew
+import com.example.ui.components.drawSmokyLayeredShadow
+import com.example.ui.components.rememberDarkBrushedSteelShader
 import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FinancialHealthHomeScreen
@@ -251,7 +271,7 @@ fun VexFinApp(
                             snackbarData = data,
                             containerColor = colors.steelMid,
                             contentColor = colors.textPrimary,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = asymmetricChamferShape(10.dp)
                         )
                     }
                 },
@@ -268,10 +288,22 @@ fun VexFinApp(
                     }
                 }
             ) { innerPadding ->
+                val layoutDirection = LocalLayoutDirection.current
+                val sculptedBottomBarVisible = !isHealthHome && !useNavigationRail
+                val navContentPadding = if (sculptedBottomBarVisible) {
+                    PaddingValues(
+                        start = innerPadding.calculateStartPadding(layoutDirection),
+                        top = innerPadding.calculateTopPadding(),
+                        end = innerPadding.calculateEndPadding(layoutDirection),
+                        bottom = (innerPadding.calculateBottomPadding() - 13.dp).coerceAtLeast(0.dp)
+                    )
+                } else {
+                    innerPadding
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
+                        .padding(navContentPadding)
                 ) {
                     AnimatedVisibility(
                         visible = !isHealthHome && useNavigationRail,
@@ -675,7 +707,12 @@ fun VexFinApp(
 }
 
 /**
- * Brushed-steel bottom navigation console with explicit safe-area navigationBarsPadding().
+ * Sculpted 3D Dark Brushed Steel bottom navigation bar:
+ * - Raised outer corner wings (13.dp taller on left & right corners) stepping symmetrically down via
+ *   45-degree CNC chamfers into a recessed lower center deck.
+ * - Precision 3D titanium corner screws mounted on both raised wings.
+ * - Recessed Baixo-Relevo horizontal track with a smooth spring-animated 3D metallic carriage
+ *   that physically glides across intermediate tabs (e.g., Painel -> ADX) when switching sections.
  */
 @Composable
 private fun MetallicBottomBar(
@@ -683,94 +720,293 @@ private fun MetallicBottomBar(
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val brushedShader = rememberDarkBrushedSteelShader()
+
+    val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(
+            dampingRatio = 0.80f,
+            stiffness = 280f
+        ),
+        label = "bottom_nav_sliding_index"
+    )
+
+    val wingRise = 13.dp
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(colors.steelMid, colors.steelDark, colors.obsidianVoid)
-                )
-            )
             .drawBehind {
-                // Machined top chrome bevel line
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Transparent, colors.steelHighlight.copy(alpha = 0.50f), Color.Transparent)
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, 0f),
-                    strokeWidth = 1.2.dp.toPx()
+                val w = size.width
+                val h = size.height
+                val risePx = wingRise.toPx()
+                val outerCornerChamfer = 7.dp.toPx()
+                val wingFlatWidth = (w * 0.19f).coerceIn(58.dp.toPx(), 108.dp.toPx())
+                val slopeRun = risePx * 1.35f
+                val leftSlopeStart = wingFlatWidth
+                val leftValleyStart = leftSlopeStart + slopeRun
+                val rightSlopeEnd = w - wingFlatWidth
+                val rightValleyEnd = rightSlopeEnd - slopeRun
+
+                fun buildSculptedBodyPath(yOffset: Float = 0f): Path = Path().apply {
+                    moveTo(0f, outerCornerChamfer + yOffset)
+                    lineTo(outerCornerChamfer, yOffset)
+                    lineTo(leftSlopeStart, yOffset)
+                    lineTo(leftValleyStart, risePx + yOffset)
+                    lineTo(rightValleyEnd, risePx + yOffset)
+                    lineTo(rightSlopeEnd, yOffset)
+                    lineTo(w - outerCornerChamfer, yOffset)
+                    lineTo(w, outerCornerChamfer + yOffset)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+
+                fun buildSculptedTopRidgePath(yInset: Float = 0f): Path = Path().apply {
+                    moveTo(0f, outerCornerChamfer + yInset)
+                    lineTo(outerCornerChamfer, yInset)
+                    lineTo(leftSlopeStart, yInset)
+                    lineTo(leftValleyStart, risePx + yInset)
+                    lineTo(rightValleyEnd, risePx + yInset)
+                    lineTo(rightSlopeEnd, yInset)
+                    lineTo(w - outerCornerChamfer, yInset)
+                    lineTo(w, outerCornerChamfer + yInset)
+                }
+
+                // 1. Extended smoky upward cast shadow lifting the sculpted steel console off the carbon weave
+                drawSmokyLayeredShadow(
+                    steps = 8,
+                    peakLayerAlpha = 0.14f
+                ) { t ->
+                    val riseOffset = -(1.4.dp.toPx() + 9.5.dp.toPx() * (t * 0.65f + t * t * 0.35f))
+                    buildSculptedBodyPath(yOffset = riseOffset)
+                }
+
+                // 2. Dark Brushed Steel sculpted body fill
+                val bodyPath = buildSculptedBodyPath()
+                drawPath(
+                    path = bodyPath,
+                    brush = Brush.verticalGradient(
+                        0.00f to Color(0xFF353F50),
+                        0.26f to Color(0xFF28303E),
+                        0.72f to Color(0xFF1E2430),
+                        1.00f to Color(0xFF151922)
+                    )
                 )
-            }
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            mainNavItems.forEach { item ->
-                val selected = currentRoute == item.route
-                val tabBg by animateColorAsState(
-                    targetValue = if (selected) colors.steelLight else Color.Transparent,
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
-                    label = "bottom_tab_bg_${item.route}"
-                )
-                val tabTint by animateColorAsState(
-                    targetValue = if (selected) colors.incomeGreen else colors.textMuted,
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                    label = "bottom_tab_tint_${item.route}"
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.10f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
-                    label = "bottom_tab_scale_${item.route}"
-                )
-                val indicatorFraction by animateFloatAsState(
-                    targetValue = if (selected) 0.56f else 0f,
-                    animationSpec = tween(260, easing = FastOutSlowInEasing),
-                    label = "bottom_tab_bar_${item.route}"
+                drawPath(path = bodyPath, brush = brushedShader, alpha = 0.65f)
+
+                // Subtle top-left studio sheen across the sculpted deck
+                drawPath(
+                    path = bodyPath,
+                    brush = Brush.linearGradient(
+                        0.00f to Color(0x20EDF4FF),
+                        0.40f to Color.Transparent,
+                        1.00f to Color(0x2804060A),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h)
+                    )
                 )
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(tabBg)
-                        .clickable { onSelect(item.route) }
-                        .padding(vertical = 5.dp)
-                        .testTag("nav_${item.route}")
-                ) {
-                    // Animated precision active indicator pill
-                    Box(
+                // 3. Crisp machined specular bevel rim following raised wings -> angled slopes -> lower center
+                drawPath(
+                    path = buildSculptedTopRidgePath(yInset = 0.9.dp.toPx()),
+                    brush = Brush.horizontalGradient(
+                        0.00f to Color(0xBCEAF2FF),
+                        0.22f to Color(0x98D2DFEF),
+                        0.50f to Color(0x6CB4C3D9),
+                        0.78f to Color(0x98D2DFEF),
+                        1.00f to Color(0x88BFD0E6)
+                    ),
+                    style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Miter)
+                )
+                // Dark machined undercut right below the specular top bevel for physical thickness
+                drawPath(
+                    path = buildSculptedTopRidgePath(yInset = 2.4.dp.toPx()),
+                    color = Color(0x8806080D),
+                    style = Stroke(width = 1.0.dp.toPx(), join = StrokeJoin.Miter)
+                )
+
+                // 4. Precision 3D titanium screws seated in the higher left & right raised corner wings
+                val screwRadius = 2.15.dp.toPx()
+                val screwY = 7.8.dp.toPx()
+                val screwInsetX = 16.dp.toPx()
+                drawMachinedCornerScrew(Offset(screwInsetX, screwY), screwRadius)
+                drawMachinedCornerScrew(Offset(w - screwInsetX, screwY), screwRadius)
+            }
+            .navigationBarsPadding()
+            .padding(start = 10.dp, end = 10.dp, top = wingRise + 5.dp, bottom = 7.dp)
+    ) {
+        // Recessed horizontal milled rail + smoothly sliding 3D metallic selection carriage
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val railChamfer = 7.dp.toPx()
+                    val railPath = buildSymmetricalChamferPath(size.width, size.height, railChamfer)
+
+                    // Recessed Baixo-Relevo milled channel floor
+                    drawPath(
+                        path = railPath,
+                        brush = Brush.verticalGradient(
+                            0.00f to Color(0xFF0A0D13),
+                            0.35f to Color(0xFF111620),
+                            1.00f to Color(0xFF171E2A)
+                        )
+                    )
+                    // Recessed top overhanging shadow clipped cleanly inside the chamfered channel
+                    clipPath(railPath) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to Color(0xCC030508),
+                                0.45f to Color.Transparent,
+                                startY = 0f,
+                                endY = 14.dp.toPx()
+                            ),
+                            size = Size(size.width, 14.dp.toPx())
+                        )
+                    }
+                    // Thin dark recessed rim + crisp lower illuminated lip
+                    drawPath(
+                        path = railPath,
+                        brush = Brush.verticalGradient(
+                            0.00f to Color(0xC805070B),
+                            0.60f to Color(0x66121721),
+                            1.00f to Color(0x787B8CA8)
+                        ),
+                        style = Stroke(width = 1.0.dp.toPx(), join = StrokeJoin.Miter)
+                    )
+
+                    // Smoothly sliding 3D Alto-Relevo brushed-steel carriage
+                    val tabCount = mainNavItems.size
+                    val gapPx = 4.dp.toPx()
+                    val slotWidth = (size.width - gapPx * (tabCount - 1)) / tabCount.toFloat()
+                    val carriageX = animatedIndex * (slotWidth + gapPx)
+                    val insetPad = 2.5.dp.toPx()
+                    val cW = (slotWidth - insetPad * 2f).coerceAtLeast(1f)
+                    val cH = (size.height - insetPad * 2f).coerceAtLeast(1f)
+                    val cChamfer = 6.dp.toPx()
+
+                    withTransform({
+                        translate(left = carriageX + insetPad, top = insetPad)
+                    }) {
+                        // Extended smoky drop shadow + physical skirt under the sliding carriage
+                        drawCenteredChamferExtrusionAndShadow(
+                            width = cW,
+                            height = cH,
+                            chamferPx = cChamfer,
+                            skirtOffsetXPx = 1.0.dp.toPx(),
+                            skirtHeightPx = 1.6.dp.toPx(),
+                            skirtColorLeftRight = Color(0xFF0A0E14),
+                            skirtColorCenter = Color(0xFF0E131B),
+                            shadowOffsetXPx = 2.4.dp.toPx(),
+                            shadowDepthPx = 3.2.dp.toPx(),
+                            ambientAlpha = 0.52f,
+                            contactAlpha = 0.14f
+                        )
+
+                        // Raised brushed-steel carriage cap
+                        val capPath = buildSymmetricalChamferPath(cW, cH, cChamfer)
+                        drawPath(
+                            path = capPath,
+                            brush = Brush.linearGradient(
+                                0.00f to Color(0xFF3E4A5E),
+                                0.35f to Color(0xFF2D3646),
+                                0.78f to Color(0xFF222936),
+                                1.00f to Color(0xFF1A202B),
+                                start = Offset(0f, 0f),
+                                end = Offset(cW, cH)
+                            )
+                        )
+                        drawPath(path = capPath, brush = brushedShader, alpha = 0.58f)
+
+                        // Top-left specular catch-light along the sliding carriage chamfer
+                        drawPath(
+                            path = buildTopLeftHighlightPath(cW, cH, cChamfer, insetPx = 0.8.dp.toPx()),
+                            brush = Brush.linearGradient(
+                                0.00f to Color(0xB8F0F6FF),
+                                0.60f to Color(0x52D6E4F7),
+                                1.00f to Color(0x16DCE7F7),
+                                start = Offset(0f, 0f),
+                                end = Offset(cW, cH)
+                            ),
+                            style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                        // Machined outer perimeter rim
+                        drawPath(
+                            path = buildSymmetricalChamferPath(cW, cH, cChamfer, insetPx = 0.45.dp.toPx()),
+                            brush = Brush.linearGradient(
+                                0.00f to Color(0x88CFDDF0),
+                                0.55f to Color(0x38586882),
+                                1.00f to Color(0x9007090E),
+                                start = Offset(0f, 0f),
+                                end = Offset(cW, cH)
+                            ),
+                            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+
+                        // Crisp emerald precision accent bar riding along the top of the sliding carriage
+                        val barWidth = cW * 0.46f
+                        val barStart = (cW - barWidth) / 2f
+                        drawLine(
+                            color = Color(0xFF2EE88D),
+                            start = Offset(barStart, 4.dp.toPx()),
+                            end = Offset(barStart + barWidth, 4.dp.toPx()),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                mainNavItems.forEachIndexed { index, item ->
+                    val selected = currentRoute == item.route
+                    // Smooth proximity interpolation so tabs light up fluidly as the carriage glides across
+                    val proximity = (1f - kotlin.math.abs(animatedIndex - index.toFloat())).coerceIn(0f, 1f)
+                    val tabTint = lerp(colors.textMuted, Color(0xFF33E890), proximity)
+                    val iconScale = 1f + 0.08f * proximity
+                    val liftPxOffset = -1.2f * proximity
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .fillMaxWidth(indicatorFraction)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(colors.incomeGreen.copy(alpha = if (selected) 0.9f else 0f))
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Icon(
-                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                        contentDescription = item.label,
-                        tint = tabTint,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    EngravedLabel(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tabTint
-                    )
+                            .weight(1f)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 54.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelect(item.route) }
+                            .padding(horizontal = 4.dp, vertical = 7.dp)
+                            .testTag("nav_${item.route}")
+                    ) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Icon(
+                            imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = tabTint,
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                    translationY = liftPxOffset.dp.toPx()
+                                }
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        EngravedLabel(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (proximity > 0.5f) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = tabTint,
+                            autoSize = true
+                        )
+                    }
                 }
             }
         }
@@ -778,7 +1014,8 @@ private fun MetallicBottomBar(
 }
 
 /**
- * Brushed-steel side navigation rail for expanded screens (tablets / foldables).
+ * 3D Brushed Steel side navigation rail for expanded screens (tablets / foldables),
+ * featuring the same smooth sliding 3D selection carriage animation vertically.
  */
 @Composable
 private fun MetallicSideRail(
@@ -786,74 +1023,159 @@ private fun MetallicSideRail(
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val brushedShader = rememberDarkBrushedSteelShader()
+    val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(
+            dampingRatio = 0.80f,
+            stiffness = 280f
+        ),
+        label = "rail_nav_sliding_index"
+    )
+
     Column(
         modifier = Modifier
-            .width(86.dp)
+            .width(92.dp)
             .fillMaxHeight()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(colors.steelMid, colors.steelDark)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.00f to Color(0xFF28303E),
+                        0.75f to Color(0xFF1E2430),
+                        1.00f to Color(0xFF151922)
+                    )
                 )
-            )
+                drawRect(brush = brushedShader, alpha = 0.60f)
+                drawLine(
+                    color = Color(0x88BFD0E6),
+                    start = Offset(size.width - 1.dp.toPx(), 0f),
+                    end = Offset(size.width - 1.dp.toPx(), size.height),
+                    strokeWidth = 1.2.dp.toPx()
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(vertical = 16.dp, horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         EngravedLabel(
             text = "VEXFIN",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.incomeGreen
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color(0xFF33E890)
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        mainNavItems.forEach { item ->
-            val selected = currentRoute == item.route
-            val tabBg by animateColorAsState(
-                targetValue = if (selected) colors.steelLight else Color.Transparent,
-                animationSpec = tween(240, easing = FastOutSlowInEasing),
-                label = "rail_tab_bg_${item.route}"
-            )
-            val tabTint by animateColorAsState(
-                targetValue = if (selected) colors.incomeGreen else colors.textMuted,
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                label = "rail_tab_tint_${item.route}"
-            )
-            val iconScale by animateFloatAsState(
-                targetValue = if (selected) 1.10f else 1f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
-                label = "rail_tab_scale_${item.route}"
-            )
+        Spacer(modifier = Modifier.height(14.dp))
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val railChamfer = 7.dp.toPx()
+                    val railPath = buildSymmetricalChamferPath(size.width, size.height, railChamfer)
+                    drawPath(
+                        path = railPath,
+                        color = Color(0xFF0E121A)
+                    )
+                    drawPath(
+                        path = railPath,
+                        color = Color(0x70586882),
+                        style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Miter)
+                    )
+
+                    val tabCount = mainNavItems.size
+                    val gapPx = 6.dp.toPx()
+                    val slotHeight = (size.height - gapPx * (tabCount - 1)) / tabCount.toFloat()
+                    val carriageY = animatedIndex * (slotHeight + gapPx)
+                    val insetPad = 2.5.dp.toPx()
+                    val cW = (size.width - insetPad * 2f).coerceAtLeast(1f)
+                    val cH = (slotHeight - insetPad * 2f).coerceAtLeast(1f)
+                    val cChamfer = 6.dp.toPx()
+
+                    withTransform({
+                        translate(left = insetPad, top = carriageY + insetPad)
+                    }) {
+                        drawCenteredChamferExtrusionAndShadow(
+                            width = cW,
+                            height = cH,
+                            chamferPx = cChamfer,
+                            skirtOffsetXPx = 0.9.dp.toPx(),
+                            skirtHeightPx = 1.4.dp.toPx(),
+                            skirtColorLeftRight = Color(0xFF0A0E14),
+                            skirtColorCenter = Color(0xFF0E131B),
+                            shadowOffsetXPx = 2.2.dp.toPx(),
+                            shadowDepthPx = 3.0.dp.toPx(),
+                            ambientAlpha = 0.50f,
+                            contactAlpha = 0.13f
+                        )
+                        val capPath = buildSymmetricalChamferPath(cW, cH, cChamfer)
+                        drawPath(
+                            path = capPath,
+                            brush = Brush.linearGradient(
+                                0.00f to Color(0xFF3D495D),
+                                0.55f to Color(0xFF283141),
+                                1.00f to Color(0xFF1A202B),
+                                start = Offset(0f, 0f),
+                                end = Offset(cW, cH)
+                            )
+                        )
+                        drawPath(path = capPath, brush = brushedShader, alpha = 0.55f)
+                        drawPath(
+                            path = buildTopLeftHighlightPath(cW, cH, cChamfer, insetPx = 0.8.dp.toPx()),
+                            color = Color(0x90EAF2FF),
+                            style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                        val barH = cH * 0.44f
+                        val barStart = (cH - barH) / 2f
+                        drawLine(
+                            color = Color(0xFF2EE88D),
+                            start = Offset(4.dp.toPx(), barStart),
+                            end = Offset(4.dp.toPx(), barStart + barH),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+        ) {
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 56.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(tabBg)
-                    .clickable { onSelect(item.route) }
-                    .padding(vertical = 8.dp)
-                    .testTag("rail_${item.route}")
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = item.label,
-                    tint = tabTint,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
-                        }
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                EngravedLabel(
-                    text = item.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tabTint
-                )
+                mainNavItems.forEachIndexed { index, item ->
+                    val selected = currentRoute == item.route
+                    val proximity = (1f - kotlin.math.abs(animatedIndex - index.toFloat())).coerceIn(0f, 1f)
+                    val tabTint = lerp(colors.textMuted, Color(0xFF33E890), proximity)
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelect(item.route) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                            .testTag("rail_${item.route}")
+                    ) {
+                        Icon(
+                            imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = tabTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        EngravedLabel(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (proximity > 0.5f) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = tabTint,
+                            autoSize = true
+                        )
+                    }
+                }
             }
         }
     }

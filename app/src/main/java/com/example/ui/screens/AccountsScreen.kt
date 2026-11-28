@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.AccountBalance
@@ -64,6 +63,7 @@ import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.PeriodConferenceDialog
 import com.example.ui.components.ReopenPeriodDialog
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericKpiStyle
@@ -111,17 +111,20 @@ fun AccountsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         EngravedLabel(
                             text = "BANCOS • CARTÕES • PERÍODOS",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.incomeGreen
+                            color = colors.incomeGreen,
+                            autoSize = true
                         )
                         EngravedText(
                             text = "Contas & Cartões",
-                            style = MaterialTheme.typography.headlineLarge
+                            style = MaterialTheme.typography.headlineLarge,
+                            autoSize = true
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     MetallicButton(
                         text = "Nova Conta",
                         icon = Icons.Default.Add,
@@ -142,9 +145,11 @@ fun AccountsScreen(
                     SectionPlateHeader(
                         title = "Contas Bancárias & Liquidez",
                         subtitle = "${bankAccounts.size} ativa(s)",
-                        icon = Icons.Default.AccountBalance
+                        icon = Icons.Default.AccountBalance,
+                        modifier = Modifier.weight(1f)
                     )
                     if (bankAccounts.size >= 2) {
+                        Spacer(modifier = Modifier.width(8.dp))
                         MetallicButton(
                             text = "Transferir",
                             icon = Icons.AutoMirrored.Filled.CompareArrows,
@@ -304,17 +309,37 @@ fun AccountsScreen(
                         )
                         Spacer(modifier = Modifier.height(5.dp))
                         JustifiedKeyValueRow(
-                            label = "Receitas Efetivas / Previstas",
-                            value = "${CurrencyFormatter.formatCents(snapshot.incomeEffectiveCents)} / ${CurrencyFormatter.formatCents(snapshot.incomePlannedCents)}",
+                            label = "Receitas efetivas",
+                            value = CurrencyFormatter.formatCents(snapshot.incomeEffectiveCents),
                             valueStyle = NumericCompactStyle,
                             valueTone = FinancialTone.POSITIVE
                         )
                         JustifiedKeyValueRow(
-                            label = "Despesas Efetivas / Previstas",
-                            value = "${CurrencyFormatter.formatCents(snapshot.expenseEffectiveCents)} / ${CurrencyFormatter.formatCents(snapshot.expensePlannedCents)}",
+                            label = "Receitas previstas",
+                            value = CurrencyFormatter.formatCents(snapshot.incomePlannedCents),
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
+                            labelColor = colors.textMuted,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        JustifiedKeyValueRow(
+                            label = "Despesas efetivas",
+                            value = CurrencyFormatter.formatCents(snapshot.expenseEffectiveCents),
                             valueStyle = NumericCompactStyle,
                             valueTone = FinancialTone.NEGATIVE
                         )
+                        JustifiedKeyValueRow(
+                            label = "Despesas previstas",
+                            value = CurrencyFormatter.formatCents(snapshot.expensePlannedCents),
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
+                            labelColor = colors.textMuted,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        EngravedDivider()
+                        Spacer(modifier = Modifier.height(4.dp))
                         JustifiedKeyValueRow(
                             label = "Resultado Efetivo",
                             value = CurrencyFormatter.formatCents(snapshot.netEffectiveCents, showPositiveSign = true),
@@ -322,12 +347,27 @@ fun AccountsScreen(
                             valueTone = if (snapshot.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
                             glowValue = true
                         )
+                        Spacer(modifier = Modifier.height(3.dp))
                         JustifiedKeyValueRow(
-                            label = "Pendências (A Receber / A Pagar / Reemb.)",
-                            value = "${CurrencyFormatter.formatCents(snapshot.receivableInMonthCents)} / ${CurrencyFormatter.formatCents(snapshot.payableInMonthCents)} / ${CurrencyFormatter.formatCents(snapshot.pendingReimbursementsInMonthCents)}",
+                            label = "A Receber no mês",
+                            value = CurrencyFormatter.formatCents(snapshot.receivableInMonthCents),
                             labelStyle = MaterialTheme.typography.labelSmall,
                             valueStyle = MaterialTheme.typography.labelSmall,
-                            valueTone = if (snapshot.hasPendingItems) FinancialTone.WARNING else FinancialTone.POSITIVE
+                            valueTone = FinancialTone.POSITIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "A Pagar no mês",
+                            value = CurrencyFormatter.formatCents(snapshot.payableInMonthCents),
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
+                            valueTone = if (snapshot.payableInMonthCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Reembolsos pendentes",
+                            value = CurrencyFormatter.formatCents(snapshot.pendingReimbursementsInMonthCents),
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
+                            valueTone = if (snapshot.pendingReimbursementsInMonthCents > 0L) FinancialTone.WARNING else FinancialTone.NEUTRAL
                         )
                         JustifiedKeyValueRow(
                             label = "Itens em aberto • Cancelados",
@@ -350,12 +390,27 @@ fun AccountsScreen(
                             EngravedLabel(
                                 text = "ÚLTIMO SNAPSHOT CONGELADO (${CurrencyFormatter.formatShortDate(closingSnapshot.snapshotTimestampMillis)})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.telemetryCyan
+                                color = colors.telemetryCyan,
+                                autoSize = true
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             JustifiedKeyValueRow(
-                                label = "Rec. / Desp. / Líq. congelado",
-                                value = "${CurrencyFormatter.formatCents(closingSnapshot.effectiveIncomeCents)} / ${CurrencyFormatter.formatCents(closingSnapshot.effectiveExpenseCents)} / ${CurrencyFormatter.formatCents(closingSnapshot.netEffectiveCents, showPositiveSign = true)}",
+                                label = "Receitas congeladas",
+                                value = CurrencyFormatter.formatCents(closingSnapshot.effectiveIncomeCents),
+                                labelStyle = MaterialTheme.typography.labelSmall,
+                                valueStyle = MaterialTheme.typography.labelSmall,
+                                valueTone = FinancialTone.POSITIVE
+                            )
+                            JustifiedKeyValueRow(
+                                label = "Despesas congeladas",
+                                value = CurrencyFormatter.formatCents(closingSnapshot.effectiveExpenseCents),
+                                labelStyle = MaterialTheme.typography.labelSmall,
+                                valueStyle = MaterialTheme.typography.labelSmall,
+                                valueTone = FinancialTone.NEGATIVE
+                            )
+                            JustifiedKeyValueRow(
+                                label = "Líquido congelado",
+                                value = CurrencyFormatter.formatCents(closingSnapshot.netEffectiveCents, showPositiveSign = true),
                                 labelStyle = MaterialTheme.typography.labelSmall,
                                 valueStyle = MaterialTheme.typography.labelSmall,
                                 valueTone = FinancialTone.TELEMETRY
@@ -527,15 +582,16 @@ private fun BankAccountPlate(
                 EngravedLabel(
                     text = "${account.institution}$suffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
+                    color = colors.textMuted,
+                    autoSize = true
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
             DebossedWellBox(
-                modifier = Modifier.width(138.dp),
+                modifier = Modifier.widthIn(min = 124.dp, max = 160.dp),
                 cornerRadius = 11.dp,
                 accent = accent,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 AnimatedEngravedCurrency(
                     amountCents = balanceCents,
@@ -595,11 +651,12 @@ private fun CreditCardSteelPlate(
                 modifier = Modifier.weight(1f),
                 cornerRadius = 12.dp,
                 accent = if (invoiceSpentCents > 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
-                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
             ) {
                 EngravedLabel(
                     text = "FATURA ATUAL",
                     style = MaterialTheme.typography.labelSmall,
+                    autoSize = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
@@ -614,11 +671,12 @@ private fun CreditCardSteelPlate(
                 modifier = Modifier.weight(1f),
                 cornerRadius = 12.dp,
                 accent = SteelAccent.EMERALD,
-                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
             ) {
                 EngravedLabel(
                     text = "LIMITE DISPONÍVEL",
                     style = MaterialTheme.typography.labelSmall,
+                    autoSize = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
@@ -633,28 +691,20 @@ private fun CreditCardSteelPlate(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Metallic recessed limit gauge bar
+        // Clean executive limit gauge bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(colors.obsidianVoid)
+                .clip(asymmetricChamferShape(4.dp))
+                .background(colors.steelLight)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(usageRatio)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = if (usageRatio > 0.8f) {
-                                listOf(colors.warningAmber, colors.expenseRed)
-                            } else {
-                                listOf(colors.telemetryCyan, colors.incomeGreen)
-                            }
-                        )
-                    )
+                    .clip(asymmetricChamferShape(4.dp))
+                    .background(if (usageRatio > 0.8f) colors.expenseRed else colors.incomeGreen)
             )
         }
 
@@ -664,16 +714,21 @@ private fun CreditCardSteelPlate(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             EngravedLabel(
                 text = "Limite Total: ${CurrencyFormatter.formatCents(card.creditLimitCents)}",
-                style = MaterialTheme.typography.labelSmall
+                style = MaterialTheme.typography.labelSmall,
+                autoSize = true,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             EngravedLabel(
                 text = "Fecha dia ${card.closingDay ?: "—"} • Vence dia ${card.dueDay ?: "—"}",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted
+                color = colors.textMuted,
+                autoSize = true
             )
         }
     }

@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
@@ -79,6 +79,7 @@ import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.ProjectedCashFlowChart3D
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.components.statusLabelPt
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
@@ -108,23 +109,24 @@ fun DreReportCard(
                 modifier = Modifier.weight(1f),
                 cornerRadius = 13.dp,
                 accent = if (dre.effectiveNetCents >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON,
-                contentPadding = PaddingValues(11.dp)
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 10.dp)
             ) {
                 EngravedLabel(
                     text = "REGIME EFETIVADO",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.telemetryCyan
+                    color = colors.telemetryCyan,
+                    autoSize = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 JustifiedKeyValueRow(
-                    label = "Receitas",
+                    label = "Rec.",
                     value = CurrencyFormatter.formatCents(dre.effectiveIncomeCents),
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.POSITIVE
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 JustifiedKeyValueRow(
-                    label = "Despesas",
+                    label = "Desp.",
                     value = CurrencyFormatter.formatCents(dre.effectiveExpenseCents),
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.NEGATIVE
@@ -132,7 +134,12 @@ fun DreReportCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 EngravedDivider()
                 Spacer(modifier = Modifier.height(5.dp))
-                EngravedLabel(text = "RESULTADO LÍQUIDO", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                EngravedLabel(
+                    text = "RESULTADO LÍQUIDO",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    autoSize = true
+                )
                 JustifiedEngravedCurrency(
                     amountCents = dre.effectiveNetCents,
                     showPositiveSign = true,
@@ -146,23 +153,24 @@ fun DreReportCard(
                 modifier = Modifier.weight(1f),
                 cornerRadius = 13.dp,
                 accent = SteelAccent.NONE,
-                contentPadding = PaddingValues(11.dp)
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 10.dp)
             ) {
                 EngravedLabel(
                     text = "REGIME PREVISTO",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted
+                    color = colors.textMuted,
+                    autoSize = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 JustifiedKeyValueRow(
-                    label = "Receitas",
+                    label = "Rec.",
                     value = CurrencyFormatter.formatCents(dre.plannedIncomeCents),
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.NEUTRAL
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 JustifiedKeyValueRow(
-                    label = "Despesas",
+                    label = "Desp.",
                     value = CurrencyFormatter.formatCents(dre.plannedExpenseCents),
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.NEUTRAL
@@ -170,7 +178,12 @@ fun DreReportCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 EngravedDivider()
                 Spacer(modifier = Modifier.height(5.dp))
-                EngravedLabel(text = "RESULTADO PROJET.", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                EngravedLabel(
+                    text = "RESULTADO PROJET.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    autoSize = true
+                )
                 JustifiedEngravedCurrency(
                     amountCents = dre.plannedNetCents,
                     showPositiveSign = true,
@@ -586,10 +599,18 @@ fun ProjectedCashFlowSection(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     JustifiedKeyValueRow(
-                        label = "Previsto (+ / -)",
-                        value = "+${CurrencyFormatter.formatCents(b.plannedInflowsCents)} / -${CurrencyFormatter.formatCents(b.plannedOutflowsCents)}",
+                        label = "Entradas previstas",
+                        value = CurrencyFormatter.formatCents(b.plannedInflowsCents, showPositiveSign = true),
                         labelStyle = MaterialTheme.typography.labelSmall,
-                        valueStyle = MaterialTheme.typography.labelSmall
+                        valueStyle = MaterialTheme.typography.labelSmall,
+                        valueTone = FinancialTone.POSITIVE
+                    )
+                    JustifiedKeyValueRow(
+                        label = "Saídas previstas",
+                        value = CurrencyFormatter.formatCents(-b.plannedOutflowsCents),
+                        labelStyle = MaterialTheme.typography.labelSmall,
+                        valueStyle = MaterialTheme.typography.labelSmall,
+                        valueTone = FinancialTone.NEGATIVE
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     JustifiedKeyValueRow(
@@ -704,7 +725,7 @@ fun RecurringExpensesSection(
                     DebossedWellBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(asymmetricChamferShape(9.dp))
                             .clickable { onTransactionClick(tx) },
                         cornerRadius = 11.dp,
                         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
@@ -805,7 +826,7 @@ fun TopExpensesSection(
                     DebossedWellBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(asymmetricChamferShape(10.dp))
                             .clickable { onInspectItem(item) }
                             .testTag("top_expense_row_$idx"),
                         cornerRadius = 12.dp,
@@ -850,7 +871,7 @@ fun TopExpensesSection(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(
-                                modifier = Modifier.width(108.dp),
+                                modifier = Modifier.widthIn(min = 108.dp, max = 148.dp),
                                 horizontalAlignment = Alignment.End
                             ) {
                                 JustifiedEngravedCurrency(
@@ -864,6 +885,7 @@ fun TopExpensesSection(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.End,
+                                    autoSize = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -941,9 +963,15 @@ private fun CompactMetricWell(
     DebossedWellBox(
         modifier = modifier,
         cornerRadius = 12.dp,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 9.dp)
     ) {
-        EngravedLabel(text = label, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        EngravedLabel(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+            autoSize = true,
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(modifier = Modifier.height(4.dp))
         EngravedText(
             text = value,
@@ -951,6 +979,7 @@ private fun CompactMetricWell(
             tone = tone,
             glowEnabled = tone != FinancialTone.NEUTRAL,
             textAlign = TextAlign.End,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(2.dp))
@@ -959,6 +988,7 @@ private fun CompactMetricWell(
             style = MaterialTheme.typography.labelSmall,
             color = colors.textSecondary,
             textAlign = TextAlign.End,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -1059,8 +1089,14 @@ fun VehicleReconciliationSection(
             )
             if (reconciliation.partiallyReceivedDueCents > 0L) {
                 JustifiedKeyValueRow(
-                    label = "No período • Parcial (Pago / Pendente)",
-                    value = "${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPaidCents)} / ${CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPendingCents)}",
+                    label = "Parcial • Pago no período",
+                    value = CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPaidCents),
+                    valueStyle = NumericCompactStyle,
+                    valueTone = FinancialTone.POSITIVE
+                )
+                JustifiedKeyValueRow(
+                    label = "Parcial • Pendente no período",
+                    value = CurrencyFormatter.formatCents(reconciliation.partiallyReceivedPendingCents),
                     valueStyle = NumericCompactStyle,
                     valueTone = FinancialTone.WARNING
                 )
@@ -1072,14 +1108,20 @@ fun VehicleReconciliationSection(
                 valueTone = if (reconciliation.netPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
             )
             JustifiedKeyValueRow(
-                label = "No período • Efetivamente recebido (separado)",
+                label = "No período • Efetivamente recebido",
                 value = CurrencyFormatter.formatCents(reconciliation.effectivelyReceivedCents),
                 valueStyle = NumericCompactStyle,
                 valueTone = FinancialTone.POSITIVE
             )
             JustifiedKeyValueRow(
-                label = "KM pendente / Pedágio pendente",
-                value = "${CurrencyFormatter.formatCents(reconciliation.kmPendingCents)} / ${CurrencyFormatter.formatCents(reconciliation.tollPendingCents)}",
+                label = "KM pendente",
+                value = CurrencyFormatter.formatCents(reconciliation.kmPendingCents),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEUTRAL
+            )
+            JustifiedKeyValueRow(
+                label = "Pedágio pendente",
+                value = CurrencyFormatter.formatCents(reconciliation.tollPendingCents),
                 valueStyle = NumericCompactStyle,
                 valueTone = FinancialTone.NEUTRAL
             )
@@ -1161,17 +1203,36 @@ fun VehicleReconciliationSection(
                     reconciliation.byVehicle.forEach { v ->
                         EngravedText(
                             text = "${v.vehicleLabel} (${v.eventCount} evento(s) • ${String.format("%.1f", v.totalDistanceKm)} km)",
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelMedium,
+                            autoSize = true
                         )
                         JustifiedKeyValueRow(
-                            label = "WORK / Pessoal",
-                            value = "${CurrencyFormatter.formatCents(v.workCents)} / ${CurrencyFormatter.formatCents(v.personalCents)}",
+                            label = "Custos WORK",
+                            value = CurrencyFormatter.formatCents(v.workCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.WARNING
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Custos Pessoal",
+                            value = CurrencyFormatter.formatCents(v.personalCents),
                             valueStyle = NumericCompactStyle,
                             valueTone = FinancialTone.NEUTRAL
                         )
                         JustifiedKeyValueRow(
-                            label = "Reemb. Devido / Receb. / Pend.",
-                            value = "${CurrencyFormatter.formatCents(v.reimbursementDueCents)} / ${CurrencyFormatter.formatCents(v.reimbursementReceivedCents)} / ${CurrencyFormatter.formatCents(v.reimbursementPendingCents)}",
+                            label = "Reemb. devido",
+                            value = CurrencyFormatter.formatCents(v.reimbursementDueCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Reemb. recebido",
+                            value = CurrencyFormatter.formatCents(v.reimbursementReceivedCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.POSITIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Reemb. pendente",
+                            value = CurrencyFormatter.formatCents(v.reimbursementPendingCents),
                             valueStyle = NumericCompactStyle,
                             valueTone = if (v.reimbursementPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
                         )
@@ -1253,8 +1314,20 @@ fun VehicleReconciliationSection(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         JustifiedKeyValueRow(
-                            label = "Devido / Recebido / Pendente",
-                            value = "${CurrencyFormatter.formatCents(row.amountDueCents)} / ${CurrencyFormatter.formatCents(row.amountReceivedCents)} / ${CurrencyFormatter.formatCents(row.amountPendingCents)}",
+                            label = "Devido",
+                            value = CurrencyFormatter.formatCents(row.amountDueCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.NEUTRAL
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Recebido",
+                            value = CurrencyFormatter.formatCents(row.amountReceivedCents),
+                            valueStyle = NumericCompactStyle,
+                            valueTone = FinancialTone.POSITIVE
+                        )
+                        JustifiedKeyValueRow(
+                            label = "Pendente",
+                            value = CurrencyFormatter.formatCents(row.amountPendingCents),
                             valueStyle = NumericCompactStyle,
                             valueTone = if (row.amountPendingCents > 0L) FinancialTone.WARNING else FinancialTone.POSITIVE
                         )
@@ -1291,7 +1364,7 @@ fun AnnualConsolidatedSection(
             if (annual.isPartialCurrentYear) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(asymmetricChamferShape(5.dp))
                         .background(colors.warningAmberDim)
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                         .testTag("annual_ongoing_badge")
@@ -1400,15 +1473,26 @@ fun AnnualConsolidatedSection(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.telemetryCyan
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             JustifiedKeyValueRow(
-                label = "Média Receita / Despesa / Líquido",
-                value = "${CurrencyFormatter.formatCents(avgInc)} / ${CurrencyFormatter.formatCents(avgExp)} / ${CurrencyFormatter.formatCents(avgNet, showPositiveSign = true)}",
-                labelStyle = MaterialTheme.typography.labelSmall,
-                valueStyle = MaterialTheme.typography.labelSmall,
+                label = "Média Receitas",
+                value = CurrencyFormatter.formatCents(avgInc),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.POSITIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Média Despesas",
+                value = CurrencyFormatter.formatCents(avgExp),
+                valueStyle = NumericCompactStyle,
+                valueTone = FinancialTone.NEGATIVE
+            )
+            JustifiedKeyValueRow(
+                label = "Média Líquido",
+                value = CurrencyFormatter.formatCents(avgNet, showPositiveSign = true),
+                valueStyle = NumericCompactStyle,
                 valueTone = if (avgNet >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             EngravedLabel(
                 text = avgCriterion,
                 style = MaterialTheme.typography.labelSmall,
@@ -1422,7 +1506,8 @@ fun AnnualConsolidatedSection(
         EngravedLabel(
             text = "DETALHAMENTO MENSAL FIXO (JAN–DEZ) • TOQUE PARA SELECIONAR",
             style = MaterialTheme.typography.labelSmall,
-            color = colors.telemetryCyan
+            color = colors.telemetryCyan,
+            autoSize = true
         )
         Spacer(modifier = Modifier.height(6.dp))
 
@@ -1440,7 +1525,7 @@ fun AnnualConsolidatedSection(
                 DebossedWellBox(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(asymmetricChamferShape(9.dp))
                         .clickable { onSelectMonth(row.year, row.monthOneBased) }
                         .testTag("annual_month_row_${row.monthKey}"),
                     cornerRadius = 11.dp,
@@ -1472,13 +1557,20 @@ fun AnnualConsolidatedSection(
                             }
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     JustifiedKeyValueRow(
-                        label = "Rec. / Desp.",
-                        value = "${CurrencyFormatter.formatCents(rowInc)} / ${CurrencyFormatter.formatCents(rowExp)}",
+                        label = "Receitas",
+                        value = CurrencyFormatter.formatCents(rowInc),
                         labelStyle = MaterialTheme.typography.labelSmall,
                         valueStyle = MaterialTheme.typography.labelSmall,
-                        valueTone = FinancialTone.NEUTRAL
+                        valueTone = FinancialTone.POSITIVE
+                    )
+                    JustifiedKeyValueRow(
+                        label = "Despesas",
+                        value = CurrencyFormatter.formatCents(rowExp),
+                        labelStyle = MaterialTheme.typography.labelSmall,
+                        valueStyle = MaterialTheme.typography.labelSmall,
+                        valueTone = FinancialTone.NEGATIVE
                     )
                 }
             }
@@ -1528,7 +1620,7 @@ fun YearComparisonSection(
             if (comparison.isPartialComparison) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(asymmetricChamferShape(5.dp))
                         .background(colors.warningAmberDim)
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                         .testTag("year_comparison_partial_badge")
@@ -1677,6 +1769,8 @@ fun YearComparisonSection(
             Spacer(modifier = Modifier.height(6.dp))
             YearCompareMetricRow(
                 label = "Receitas $regimeAdjFemPlural",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeYearAIncomeCents,
                 valB = comparison.activeYearBIncomeCents,
                 diffCents = comparison.activeIncomeDiffCents,
@@ -1688,6 +1782,8 @@ fun YearComparisonSection(
             Spacer(modifier = Modifier.height(6.dp))
             YearCompareMetricRow(
                 label = "Despesas $regimeAdjFemPlural",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeYearAExpenseCents,
                 valB = comparison.activeYearBExpenseCents,
                 diffCents = comparison.activeExpenseDiffCents,
@@ -1699,6 +1795,8 @@ fun YearComparisonSection(
             Spacer(modifier = Modifier.height(6.dp))
             YearCompareMetricRow(
                 label = "Resultado Líquido $regimeAdjMasc",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeYearANetCents,
                 valB = comparison.activeYearBNetCents,
                 diffCents = comparison.activeNetDiffCents,
@@ -1706,17 +1804,24 @@ fun YearComparisonSection(
                 positiveIsGood = true
             )
             Spacer(modifier = Modifier.height(6.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            val secondaryPrefix = if (regime == ReportRegime.EFFECTIVE) "Previsto" else "Efetivado"
             JustifiedKeyValueRow(
-                label = if (regime == ReportRegime.EFFECTIVE) {
-                    "Previsto (${comparison.yearA} vs ${comparison.yearB})"
-                } else {
-                    "Efetivado (${comparison.yearA} vs ${comparison.yearB})"
-                },
-                value = if (regime == ReportRegime.EFFECTIVE) {
-                    "${CurrencyFormatter.formatCents(comparison.yearAPlannedNetCents, showPositiveSign = true)} vs ${CurrencyFormatter.formatCents(comparison.yearBPlannedNetCents, showPositiveSign = true)}"
-                } else {
-                    "${CurrencyFormatter.formatCents(comparison.yearAEffectiveNetCents, showPositiveSign = true)} vs ${CurrencyFormatter.formatCents(comparison.yearBEffectiveNetCents, showPositiveSign = true)}"
-                },
+                label = "$secondaryPrefix ${comparison.yearA}",
+                value = CurrencyFormatter.formatCents(
+                    if (regime == ReportRegime.EFFECTIVE) comparison.yearAPlannedNetCents else comparison.yearAEffectiveNetCents,
+                    showPositiveSign = true
+                ),
+                labelStyle = MaterialTheme.typography.labelSmall,
+                valueStyle = MaterialTheme.typography.labelSmall
+            )
+            JustifiedKeyValueRow(
+                label = "$secondaryPrefix ${comparison.yearB}",
+                value = CurrencyFormatter.formatCents(
+                    if (regime == ReportRegime.EFFECTIVE) comparison.yearBPlannedNetCents else comparison.yearBEffectiveNetCents,
+                    showPositiveSign = true
+                ),
                 labelStyle = MaterialTheme.typography.labelSmall,
                 valueStyle = MaterialTheme.typography.labelSmall
             )
@@ -1736,7 +1841,8 @@ fun YearComparisonSection(
             EngravedLabel(
                 text = "MESMO MÊS ENTRE ANOS (${comparison.sameMonthShortName}/${comparison.yearA} VS ${comparison.sameMonthShortName}/${comparison.yearB} • $regimeUpper)",
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.telemetryCyan
+                color = colors.telemetryCyan,
+                autoSize = true
             )
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -1758,24 +1864,30 @@ fun YearComparisonSection(
             Spacer(modifier = Modifier.height(8.dp))
             YearCompareMetricRow(
                 label = "Receitas $regimeAdjFemPlural (${comparison.sameMonthShortName})",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeSameMonthYearAIncomeCents,
                 valB = comparison.activeSameMonthYearBIncomeCents,
                 diffCents = comparison.activeSameMonthIncomeDiffCents,
                 diffPercent = comparison.activeSameMonthIncomeDiffPercent,
                 positiveIsGood = true
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             YearCompareMetricRow(
                 label = "Despesas $regimeAdjFemPlural (${comparison.sameMonthShortName})",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeSameMonthYearAExpenseCents,
                 valB = comparison.activeSameMonthYearBExpenseCents,
                 diffCents = comparison.activeSameMonthExpenseDiffCents,
                 diffPercent = comparison.activeSameMonthExpenseDiffPercent,
                 positiveIsGood = false
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             YearCompareMetricRow(
                 label = "Líquido $regimeAdjMasc (${comparison.sameMonthShortName})",
+                yearA = comparison.yearA,
+                yearB = comparison.yearB,
                 valA = comparison.activeSameMonthYearANetCents,
                 valB = comparison.activeSameMonthYearBNetCents,
                 diffCents = comparison.activeSameMonthNetDiffCents,
@@ -1789,12 +1901,15 @@ fun YearComparisonSection(
 @Composable
 private fun YearCompareMetricRow(
     label: String,
+    yearA: Int,
+    yearB: Int,
     valA: Long,
     valB: Long,
     diffCents: Long,
     diffPercent: Float?,
     positiveIsGood: Boolean
 ) {
+    val colors = LocalVexFinColors.current
     val pctLabel = diffPercent?.let { String.format("%+.1f%%", it) } ?: "Sem base anterior"
     val tone = when {
         diffCents == 0L -> FinancialTone.NEUTRAL
@@ -1802,10 +1917,26 @@ private fun YearCompareMetricRow(
         else -> if (positiveIsGood) FinancialTone.NEGATIVE else FinancialTone.POSITIVE
     }
     Column(modifier = Modifier.fillMaxWidth()) {
+        EngravedText(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            autoSize = true
+        )
+        Spacer(modifier = Modifier.height(2.dp))
         JustifiedKeyValueRow(
-            label = label,
-            value = "${CurrencyFormatter.formatCents(valA)} vs ${CurrencyFormatter.formatCents(valB)}",
+            label = "Ano $yearA (Base)",
+            value = CurrencyFormatter.formatCents(valA),
+            labelStyle = MaterialTheme.typography.labelSmall,
             valueStyle = NumericCompactStyle,
+            labelColor = colors.textMuted,
+            valueTone = FinancialTone.NEUTRAL
+        )
+        JustifiedKeyValueRow(
+            label = "Ano $yearB (Comp.)",
+            value = CurrencyFormatter.formatCents(valB),
+            labelStyle = MaterialTheme.typography.labelSmall,
+            valueStyle = NumericCompactStyle,
+            labelColor = colors.textMuted,
             valueTone = FinancialTone.NEUTRAL
         )
         JustifiedKeyValueRow(

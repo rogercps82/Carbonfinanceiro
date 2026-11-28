@@ -82,7 +82,6 @@ import com.example.integration.adx.AdxReceipt
 import com.example.integration.adx.AdxReceiptShareManager
 import com.example.integration.adx.AdxReceiptStatus
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import com.example.ui.components.AdxImportDialog
 import com.example.ui.components.AdxTrustPairingDialog
@@ -102,6 +101,7 @@ import com.example.ui.components.ReportDateRangeDialog
 import com.example.ui.components.ReportExportDialog
 import com.example.ui.components.ReportTransactionInspectDialog
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.backup.VexFinBackupUiState
 import com.example.ui.backup.VexFinSafReadSource
 import com.example.ui.backup.VexFinSafWriteTarget
@@ -424,7 +424,7 @@ fun ReportsAdxScreen(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(asymmetricChamferShape(6.dp))
                                         .clickable { showMonthYearPicker = true }
                                         .padding(horizontal = 6.dp, vertical = 10.dp)
                                         .testTag("report_month_year_picker_btn")
@@ -432,7 +432,8 @@ fun ReportsAdxScreen(
                                     EngravedText(
                                         text = activePeriodLabel,
                                         style = MaterialTheme.typography.labelMedium,
-                                        tone = FinancialTone.TELEMETRY
+                                        tone = FinancialTone.TELEMETRY,
+                                        autoSize = true
                                     )
                                 }
                                 IconButton(
@@ -554,9 +555,12 @@ fun ReportsAdxScreen(
                         EngravedLabel(
                             text = "EXPORTAR & COMPARTILHAR (${filter.regime.labelPt.uppercase()})",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
+                            color = colors.telemetryCyan,
+                            autoSize = true,
+                            modifier = Modifier.weight(1f)
                         )
                         lastExportArtifact?.let { art ->
+                            Spacer(modifier = Modifier.width(8.dp))
                             EngravedLabel(
                                 text = "${art.format.labelPt} pronto",
                                 style = MaterialTheme.typography.labelSmall,
@@ -567,7 +571,8 @@ fun ReportsAdxScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         MetallicButton(
                             text = "PDF",
@@ -603,7 +608,7 @@ fun ReportsAdxScreen(
                                 }
                             },
                             modifier = Modifier
-                                .weight(1.25f)
+                                .weight(1f)
                                 .testTag("report_share_btn")
                         )
                     }
@@ -963,14 +968,17 @@ fun ReportsAdxScreen(
                                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     EngravedLabel(
                                                         text = "${pkg.packageId} • ${pkg.syncType}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = colors.textPrimary,
-                                                        maxLines = 1
+                                                        autoSize = true,
+                                                        modifier = Modifier.weight(1f)
                                                     )
+                                                    Spacer(modifier = Modifier.width(8.dp))
                                                     EngravedText(
                                                         text = pkg.overallStatus,
                                                         style = MaterialTheme.typography.labelSmall,
@@ -1267,13 +1275,17 @@ private fun AdxReceiptViewer(receipt: AdxReceipt) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 EngravedText(
                     text = "ADX RECEIPT • ${receipt.receiptId}",
                     style = NumericCompactStyle,
-                    tone = FinancialTone.TELEMETRY
+                    tone = FinancialTone.TELEMETRY,
+                    autoSize = true,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 EngravedText(
                     text = receipt.status.name,
                     style = MaterialTheme.typography.labelSmall,

@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -57,7 +56,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,15 +107,7 @@ fun resolveCategoryIcon(iconKey: String): ImageVector = when (iconKey.trim()) {
 }
 
 @Composable
-private fun dialogTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = LocalVexFinColors.current.telemetryCyan,
-    unfocusedBorderColor = LocalVexFinColors.current.steelLight,
-    focusedTextColor = LocalVexFinColors.current.textPrimary,
-    unfocusedTextColor = LocalVexFinColors.current.textPrimary,
-    focusedLabelColor = LocalVexFinColors.current.telemetryCyan,
-    unfocusedLabelColor = LocalVexFinColors.current.textSecondary,
-    cursorColor = LocalVexFinColors.current.telemetryCyan
-)
+private fun dialogTextFieldColors() = vexFinMetallicTextFieldColors(LocalVexFinColors.current.telemetryCyan)
 
 @Composable
 fun CategoryEditorDialog(
@@ -238,6 +228,7 @@ fun CategoryEditorDialog(
                         },
                         label = { Text("Nome da Categoria") },
                         singleLine = true,
+                        shape = asymmetricChamferShape(8.dp),
                         colors = dialogTextFieldColors(),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -259,12 +250,12 @@ fun CategoryEditorDialog(
                                 verticalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 64.dp, minHeight = 56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(asymmetricChamferShape(9.dp))
                                     .background(if (selected) activeColor.copy(alpha = 0.18f) else colors.carbonBase)
                                     .border(
                                         width = if (selected) 1.5.dp else 1.dp,
                                         color = if (selected) activeColor else colors.steelLight,
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = asymmetricChamferShape(9.dp)
                                     )
                                     .clickable { iconKey = option.key }
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -329,7 +320,8 @@ fun CategoryEditorDialog(
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     MetallicButton(
                         text = "Cancelar",
@@ -362,7 +354,7 @@ fun CategoryEditorDialog(
                             onConfirm(trimmed, type, iconKey, colorHex)
                         },
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1f)
                             .testTag("category_save_button")
                     )
                 }
@@ -734,6 +726,7 @@ fun DeleteTransactionConfirmDialog(
                     onValueChange = { reason = it.take(120) },
                     label = { Text("Motivo do cancelamento (opcional)") },
                     singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
                     colors = dialogTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )

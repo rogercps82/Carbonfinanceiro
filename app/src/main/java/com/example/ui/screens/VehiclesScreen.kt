@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
@@ -70,6 +69,7 @@ import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericKpiStyle
@@ -149,24 +149,25 @@ fun VehiclesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         EngravedLabel(
                             text = "FROTA PESSOAL • PREPARADO AUTOVEX 2.0",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
+                            color = colors.telemetryCyan,
+                            autoSize = true
                         )
                         EngravedText(
                             text = "Veículos & Custos",
-                            style = MaterialTheme.typography.headlineLarge
+                            style = MaterialTheme.typography.headlineLarge,
+                            autoSize = true
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetallicButton(
-                            text = "+ Veículo",
-                            onClick = onOpenAddVehicle,
-                            modifier = Modifier.testTag("add_vehicle_button")
-                        )
-                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    MetallicButton(
+                        text = "+ Veículo",
+                        onClick = onOpenAddVehicle,
+                        modifier = Modifier.testTag("add_vehicle_button")
+                    )
                 }
             }
 
@@ -184,11 +185,12 @@ fun VehiclesScreen(
                             modifier = Modifier.weight(1f),
                             cornerRadius = 12.dp,
                             accent = SteelAccent.CRIMSON,
-                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                         ) {
                             EngravedLabel(
                                 text = "CUSTO OPERACIONAL",
                                 style = MaterialTheme.typography.labelSmall,
+                                autoSize = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(4.dp))
@@ -203,11 +205,12 @@ fun VehiclesScreen(
                             modifier = Modifier.weight(1f),
                             cornerRadius = 12.dp,
                             accent = SteelAccent.CYAN,
-                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                         ) {
                             EngravedLabel(
                                 text = "CUSTO POR KM",
                                 style = MaterialTheme.typography.labelSmall,
+                                autoSize = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(4.dp))
@@ -219,6 +222,7 @@ fun VehiclesScreen(
                                 tone = FinancialTone.TELEMETRY,
                                 glowEnabled = true,
                                 textAlign = TextAlign.End,
+                                autoSize = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -233,7 +237,10 @@ fun VehiclesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Hub,
                                 contentDescription = null,
@@ -244,10 +251,12 @@ fun VehiclesScreen(
                             EngravedLabel(
                                 text = "Pronto p/ ADX (AUTOVEX 2.0 → VexFin) • ${state.vehicles.size} veículo(s)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.telemetryCyan
+                                color = colors.telemetryCyan,
+                                autoSize = true
                             )
                         }
                         if (state.vehicles.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             MetallicButton(
                                 text = "+ Evento",
                                 icon = Icons.Default.Add,
@@ -274,7 +283,10 @@ fun VehiclesScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Default.DirectionsCar,
                                             contentDescription = null,
@@ -287,12 +299,14 @@ fun VehiclesScreen(
                                             EngravedLabel(
                                                 text = "Placa ${v.plate.ifBlank { "—" }} • ${String.format("%.0f", v.odometerKm)} km",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textMuted
+                                                color = colors.textMuted,
+                                                autoSize = true
                                             )
                                         }
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     DebossedWellBox(
-                                        modifier = Modifier.width(114.dp),
+                                        modifier = Modifier.widthIn(min = 112.dp, max = 148.dp),
                                         cornerRadius = 10.dp,
                                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
                                     ) {
@@ -300,6 +314,7 @@ fun VehiclesScreen(
                                             text = "TAXA TRABALHO",
                                             style = MaterialTheme.typography.labelSmall,
                                             textAlign = TextAlign.End,
+                                            autoSize = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         EngravedText(
@@ -307,6 +322,7 @@ fun VehiclesScreen(
                                             style = NumericCompactStyle,
                                             tone = FinancialTone.POSITIVE,
                                             textAlign = TextAlign.End,
+                                            autoSize = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -415,7 +431,7 @@ fun VehiclesScreen(
                                         valueTone = FinancialTone.NEGATIVE
                                     )
                                     JustifiedKeyValueRow(
-                                        label = "Manutenção (despesa, sem reembolso)",
+                                        label = "Manutenção (s/ reembolso)",
                                         value = CurrencyFormatter.formatCents(eventsResult.maintenanceCents),
                                         valueStyle = NumericCompactStyle,
                                         valueTone = FinancialTone.NEGATIVE
@@ -541,14 +557,20 @@ fun VehiclesScreen(
                                         glowValue = reimbResult.pendingCents > 0L
                                     )
                                     JustifiedKeyValueRow(
-                                        label = "KM pendente / Pedágio pendente",
-                                        value = "${CurrencyFormatter.formatCents(reimbResult.kmPendingCents)} / ${CurrencyFormatter.formatCents(reimbResult.tollPendingCents)}",
+                                        label = "KM pendente",
+                                        value = CurrencyFormatter.formatCents(reimbResult.kmPendingCents),
+                                        valueStyle = NumericCompactStyle,
+                                        valueTone = FinancialTone.NEUTRAL
+                                    )
+                                    JustifiedKeyValueRow(
+                                        label = "Pedágio pendente",
+                                        value = CurrencyFormatter.formatCents(reimbResult.tollPendingCents),
                                         valueStyle = NumericCompactStyle,
                                         valueTone = FinancialTone.NEUTRAL
                                     )
                                     if (!includeAllPeriods && state.summary.reimbursementsPendingDueCents != reimbResult.pendingCents) {
                                         JustifiedKeyValueRow(
-                                            label = "Total geral a receber (todos períodos)",
+                                            label = "Total pendente (geral)",
                                             value = CurrencyFormatter.formatCents(state.summary.reimbursementsPendingDueCents),
                                             valueStyle = NumericCompactStyle,
                                             valueTone = FinancialTone.TELEMETRY
@@ -664,14 +686,15 @@ private fun VehicleEventPlate(event: VehicleEventEntity) {
                     EngravedLabel(
                         text = extra,
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
+                        color = colors.textMuted,
+                        autoSize = true
                     )
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 DebossedWellBox(
-                    modifier = Modifier.width(116.dp),
+                    modifier = Modifier.widthIn(min = 110.dp, max = 148.dp),
                     cornerRadius = 10.dp,
                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp)
                 ) {
@@ -688,6 +711,7 @@ private fun VehicleEventPlate(event: VehicleEventEntity) {
                             style = NumericCompactStyle,
                             color = colors.telemetryCyan,
                             textAlign = TextAlign.End,
+                            autoSize = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -734,7 +758,7 @@ private fun ReimbursementPlate(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(asymmetricChamferShape(5.dp))
                             .background(if (kind == ReimbursementKind.KM) colors.telemetryCyan.copy(alpha = 0.16f) else colors.warningAmberDim)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
@@ -763,7 +787,7 @@ private fun ReimbursementPlate(
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(asymmetricChamferShape(5.dp))
                     .background(
                         if (item.status == ReimbursementStatus.RECEIVED) colors.incomeGreenDim else colors.warningAmberDim
                     )
@@ -843,6 +867,7 @@ private fun ReimbCounterCell(
         EngravedLabel(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(4.dp))

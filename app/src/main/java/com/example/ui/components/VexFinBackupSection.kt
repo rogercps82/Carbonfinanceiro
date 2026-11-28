@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
@@ -789,7 +788,7 @@ fun VexFinBackupRestorePreviewDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(asymmetricChamferShape(8.dp))
                                     .clickable { explicitOverwriteChecked = !explicitOverwriteChecked }
                                     .padding(vertical = 4.dp)
                                     .testTag("vexfin_backup_overwrite_confirm_checkbox_row")
@@ -847,7 +846,8 @@ fun VexFinBackupRestorePreviewDialog(
                 // Action Buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     MetallicButton(
                         text = "Cancelar",
@@ -866,7 +866,7 @@ fun VexFinBackupRestorePreviewDialog(
                             enabled = explicitOverwriteChecked,
                             onClick = { onConfirmRestore(true) },
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1f)
                                 .testTag("vexfin_backup_confirm_overwrite_btn")
                         )
                     } else {
@@ -877,7 +877,7 @@ fun VexFinBackupRestorePreviewDialog(
                             enabled = true,
                             onClick = { onConfirmRestore(false) },
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1f)
                                 .testTag("vexfin_backup_direct_restore_btn")
                         )
                     }
@@ -907,8 +907,11 @@ private fun BackupTableCountsWell(counts: VexFinBackupTableCounts) {
                 EngravedLabel(
                     text = "CONTAGEM POR TABELA (14 TABELAS)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.telemetryCyan
+                    color = colors.telemetryCyan,
+                    autoSize = true,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 EngravedText(
                     text = "${counts.totalRecords} total",
                     style = NumericCompactStyle,

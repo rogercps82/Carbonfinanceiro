@@ -29,8 +29,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -77,6 +75,7 @@ import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericHeroStyle
@@ -196,7 +195,7 @@ fun FinancialHealthHomeScreen(
                     Box(
                         modifier = Modifier
                             .size(8.dp)
-                            .clip(CircleShape)
+                            .clip(asymmetricChamferShape(2.dp))
                             .background(dotColor)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -208,8 +207,7 @@ fun FinancialHealthHomeScreen(
                     )
                 }
 
-                // Generous visual space so the sweeping emerald fintech background breathes cleanly
-                Spacer(modifier = Modifier.height(64.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
             // SIGNATURE FLOATING 3D BRUSHED-STEEL ANALYSIS CARD (NOT duplicating Painel totals)
@@ -229,7 +227,10 @@ fun FinancialHealthHomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.AutoGraph,
                                 contentDescription = null,
@@ -244,9 +245,11 @@ fun FinancialHealthHomeScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             EngravedText(
                                 text = "ANÁLISE DE SAÚDE FINANCEIRA",
-                                style = MaterialTheme.typography.titleSmall
+                                style = MaterialTheme.typography.titleSmall,
+                                autoSize = true
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         EngravedLabel(
                             text = if (analysis.hasSufficientData) "ÍNDICE ATIVO" else "STANDBY",
                             style = MaterialTheme.typography.labelSmall,
@@ -294,19 +297,28 @@ fun FinancialHealthHomeScreen(
                                     )
                                 }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.End
+                            ) {
                                 EngravedText(
                                     text = analysis.level.labelPt,
                                     style = MaterialTheme.typography.labelMedium,
                                     tone = healthTone,
-                                    glowEnabled = true
+                                    glowEnabled = true,
+                                    textAlign = TextAlign.End,
+                                    autoSize = true,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 if (!analysis.topExpenseCategoryName.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.height(2.dp))
                                     EngravedLabel(
                                         text = "Foco: ${analysis.topExpenseCategoryName} (${analysis.topExpenseCategoryShare.toInt()}%)",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textMuted
+                                        color = colors.textMuted,
+                                        textAlign = TextAlign.End,
+                                        autoSize = true,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
@@ -314,34 +326,26 @@ fun FinancialHealthHomeScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Precision metallic health gauge bar
+                        // Clean executive health gauge bar
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.obsidianVoid)
+                                .clip(asymmetricChamferShape(4.dp))
+                                .background(colors.steelLight)
                         ) {
-                            val barBrush = when (healthTone) {
-                                FinancialTone.POSITIVE -> Brush.horizontalGradient(
-                                    listOf(colors.telemetryCyan, colors.incomeGreen, colors.incomeGreenBright)
-                                )
-                                FinancialTone.WARNING -> Brush.horizontalGradient(
-                                    listOf(colors.warningAmber, colors.incomeGreen)
-                                )
-                                FinancialTone.NEGATIVE -> Brush.horizontalGradient(
-                                    listOf(colors.expenseRed, colors.warningAmber)
-                                )
-                                else -> Brush.horizontalGradient(
-                                    listOf(colors.steelLight, colors.telemetryCyan)
-                                )
+                            val barColor = when (healthTone) {
+                                FinancialTone.POSITIVE -> colors.incomeGreen
+                                FinancialTone.WARNING -> colors.warningAmber
+                                FinancialTone.NEGATIVE -> colors.expenseRed
+                                else -> colors.telemetryCyan
                             }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(animatedScoreFraction.coerceAtLeast(if (analysis.hasSufficientData) 0.04f else 0f))
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(barBrush)
+                                    .clip(asymmetricChamferShape(4.dp))
+                                    .background(barColor)
                             )
                         }
 
@@ -483,10 +487,13 @@ fun FinancialHealthHomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         EngravedLabel(
-                            text = "PERÍODO GLOBAL • ${state.periodFilter.type.labelPt.uppercase()}",
+                            text = "PERÍODO • ${state.periodFilter.type.labelPt.uppercase()}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted
+                            color = colors.textMuted,
+                            autoSize = true,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         DebossedWellBox(
                             cornerRadius = 12.dp,
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
@@ -601,12 +608,13 @@ private fun DiagnosticPillarBox(
         modifier = modifier,
         cornerRadius = 13.dp,
         accent = accent,
-        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
     ) {
         EngravedLabel(
             text = pillar.title,
             style = MaterialTheme.typography.labelSmall,
             color = colors.textMuted,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(5.dp))
@@ -616,6 +624,7 @@ private fun DiagnosticPillarBox(
             tone = tone,
             glowEnabled = true,
             textAlign = TextAlign.End,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(3.dp))
@@ -624,6 +633,7 @@ private fun DiagnosticPillarBox(
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
             textAlign = TextAlign.End,
+            autoSize = true,
             modifier = Modifier.fillMaxWidth()
         )
     }

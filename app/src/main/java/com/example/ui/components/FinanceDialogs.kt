@@ -15,23 +15,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,18 +92,95 @@ private fun parsePtBrDateToMillis(raw: String, fallbackTimeSourceMillis: Long): 
 }
 
 @Composable
-private fun metallicFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = LocalVexFinColors.current.incomeGreen,
-    unfocusedBorderColor = LocalVexFinColors.current.steelLight,
-    focusedTextColor = LocalVexFinColors.current.textPrimary,
-    unfocusedTextColor = LocalVexFinColors.current.textPrimary,
-    focusedLabelColor = LocalVexFinColors.current.incomeGreen,
-    unfocusedLabelColor = LocalVexFinColors.current.textSecondary,
-    cursorColor = LocalVexFinColors.current.incomeGreen
-)
+private fun metallicFieldColors() = vexFinMetallicTextFieldColors()
 
 private val justifiedNumericInputStyle
     get() = NumericCompactStyle.copy(textAlign = TextAlign.End)
+
+@Composable
+private fun VexFinMetallicDialogShell(
+    title: String,
+    titleTone: FinancialTone = FinancialTone.NEUTRAL,
+    accent: SteelAccent = SteelAccent.NONE,
+    onDismiss: () -> Unit,
+    dismissLabel: String = "Cancelar",
+    confirmContent: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalVexFinColors.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MetallicSteelCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                cornerRadius = 18.dp,
+                accent = accent,
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EngravedText(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        tone = titleTone,
+                        autoSize = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Fechar diálogo",
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                EngravedDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 480.dp)
+                ) {
+                    content()
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MetallicButton(
+                        text = dismissLabel,
+                        tone = FinancialTone.NEUTRAL,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (confirmContent != null) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            confirmContent()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun NewTransactionDialog(
@@ -206,77 +278,106 @@ fun NewTransactionDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = {
-            val titlePrefix = if (isEditing) "Editar" else if (type == TransactionType.INCOME) "Nova" else "Nova"
-            val typeLabel = if (type == TransactionType.INCOME) "Receita" else "Despesa"
-            EngravedText(
-                text = "$titlePrefix $typeLabel",
-                style = MaterialTheme.typography.headlineMedium,
-                tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
-            )
-        },
-        text = {
-            if (accounts.isEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Para registrar lançamentos com saldo consistente, cadastre primeiro uma conta bancária ou cartão.",
-                        color = colors.textSecondary,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    MetallicButton(
-                        text = "Cadastrar Primeira Conta",
-                        tone = FinancialTone.POSITIVE,
-                        onClick = {
-                            onDismiss()
-                            onCreateAccountQuick()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            } else {
-                Column(
+    val titlePrefix = if (isEditing) "Editar" else "Nova"
+    val typeLabel = if (type == TransactionType.INCOME) "Receita" else "Despesa"
+    val dialogTone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+    val dialogAccent = if (type == TransactionType.INCOME) SteelAccent.EMERALD else SteelAccent.CRIMSON
+
+    VexFinMetallicDialogShell(
+        title = "$titlePrefix $typeLabel",
+        titleTone = dialogTone,
+        accent = dialogAccent,
+        onDismiss = onDismiss,
+        confirmContent = if (accounts.isNotEmpty()) {
+            {
+                MetallicButton(
+                    text = if (isEditing) "Atualizar" else "Salvar",
+                    tone = dialogTone,
+                    onClick = {
+                        val fallbackClock = editingTransaction?.competencyDateMillis ?: System.currentTimeMillis()
+                        val resolvedDateMillis = parsePtBrDateToMillis(dateText, fallbackClock)
+                        if (resolvedDateMillis == null) {
+                            formError = "Data inválida. Informe no formato dd/MM/aaaa."
+                            return@MetallicButton
+                        }
+                        val planned = parseAmountToCents(amountText)
+                        val effective = when (status) {
+                            TransactionStatus.SETTLED -> planned
+                            TransactionStatus.PARTIALLY_SETTLED -> parseAmountToCents(partialText)
+                            else -> 0L
+                        }
+                        val inst = if (isEditing) 1 else (installmentsText.toIntOrNull()?.coerceIn(1, 120) ?: 1)
+                        onSave(
+                            title, notes, type, status, planned, effective, resolvedDateMillis,
+                            selectedCategoryId, selectedAccountId, recurrence, inst
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetallicFilterChip(
-                            label = "Receita",
-                            selected = type == TransactionType.INCOME,
-                            accentColor = colors.incomeGreen,
-                            onClick = { type = TransactionType.INCOME },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("tx_type_income_chip")
-                        )
-                        MetallicFilterChip(
-                            label = "Despesa",
-                            selected = type == TransactionType.EXPENSE,
-                            accentColor = colors.expenseRed,
-                            onClick = { type = TransactionType.EXPENSE },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("tx_type_expense_chip")
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = {
-                            title = it
-                            formError = null
-                        },
-                        label = { Text("Descrição") },
-                        singleLine = true,
-                        colors = metallicFieldColors(),
+                        .testTag("tx_save_button")
+                )
+            }
+        } else null
+    ) {
+        if (accounts.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Para registrar lançamentos com saldo consistente, cadastre primeiro uma conta bancária ou cartão.",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                MetallicButton(
+                    text = "Cadastrar Primeira Conta",
+                    tone = FinancialTone.POSITIVE,
+                    onClick = {
+                        onDismiss()
+                        onCreateAccountQuick()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetallicFilterChip(
+                        label = "Receita",
+                        selected = type == TransactionType.INCOME,
+                        accentColor = colors.incomeGreen,
+                        onClick = { type = TransactionType.INCOME },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tx_title_input")
+                            .weight(1f)
+                            .testTag("tx_type_income_chip")
                     )
+                    MetallicFilterChip(
+                        label = "Despesa",
+                        selected = type == TransactionType.EXPENSE,
+                        accentColor = colors.expenseRed,
+                        onClick = { type = TransactionType.EXPENSE },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tx_type_expense_chip")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = {
+                        title = it
+                        formError = null
+                    },
+                    label = { Text("Descrição") },
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_title_input")
+                )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -289,6 +390,7 @@ fun NewTransactionDialog(
                             singleLine = true,
                             textStyle = justifiedNumericInputStyle,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = asymmetricChamferShape(8.dp),
                             colors = metallicFieldColors(),
                             modifier = Modifier
                                 .weight(1.1f)
@@ -302,6 +404,7 @@ fun NewTransactionDialog(
                             },
                             label = { Text("Data (dd/MM/aaaa)") },
                             singleLine = true,
+                            shape = asymmetricChamferShape(8.dp),
                             colors = metallicFieldColors(),
                             modifier = Modifier
                                 .weight(1f)
@@ -343,6 +446,7 @@ fun NewTransactionDialog(
                             singleLine = true,
                             textStyle = justifiedNumericInputStyle,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = asymmetricChamferShape(8.dp),
                             colors = metallicFieldColors(),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -417,6 +521,7 @@ fun NewTransactionDialog(
                                 singleLine = true,
                                 textStyle = justifiedNumericInputStyle,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                shape = asymmetricChamferShape(8.dp),
                                 colors = metallicFieldColors(),
                                 modifier = Modifier.weight(1f)
                             )
@@ -457,6 +562,7 @@ fun NewTransactionDialog(
                         onValueChange = { notes = it },
                         label = { Text("Observações (opcional)") },
                         singleLine = true,
+                        shape = asymmetricChamferShape(8.dp),
                         colors = metallicFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -471,41 +577,7 @@ fun NewTransactionDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (accounts.isNotEmpty()) {
-                MetallicButton(
-                    text = if (isEditing) "Atualizar" else "Salvar",
-                    tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
-                    onClick = {
-                        val fallbackClock = editingTransaction?.competencyDateMillis ?: System.currentTimeMillis()
-                        val resolvedDateMillis = parsePtBrDateToMillis(dateText, fallbackClock)
-                        if (resolvedDateMillis == null) {
-                            formError = "Data inválida. Informe no formato dd/MM/aaaa."
-                            return@MetallicButton
-                        }
-                        val planned = parseAmountToCents(amountText)
-                        val effective = when (status) {
-                            TransactionStatus.SETTLED -> planned
-                            TransactionStatus.PARTIALLY_SETTLED -> parseAmountToCents(partialText)
-                            else -> 0L
-                        }
-                        val inst = if (isEditing) 1 else (installmentsText.toIntOrNull()?.coerceIn(1, 120) ?: 1)
-                        onSave(
-                            title, notes, type, status, planned, effective, resolvedDateMillis,
-                            selectedCategoryId, selectedAccountId, recurrence, inst
-                        )
-                    },
-                    modifier = Modifier.testTag("tx_save_button")
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = colors.textSecondary)
-            }
         }
-    )
 
     if (showQuickCategoryEditor && onCreateCategoryInline != null) {
         CategoryEditorDialog(
@@ -548,112 +620,11 @@ fun NewAccountDialog(
     var dueText by remember { mutableStateOf("5") }
     var digits by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = {
-            EngravedText(text = "Nova Conta / Cartão", style = MaterialTheme.typography.headlineMedium)
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        AccountType.CHECKING to "Conta Corrente",
-                        AccountType.SAVINGS to "Poupança",
-                        AccountType.INVESTMENT to "Investimento",
-                        AccountType.CREDIT_CARD to "Cartão Crédito",
-                        AccountType.CASH to "Carteira"
-                    ).forEach { (accType, label) ->
-                        MetallicFilterChip(
-                            label = label,
-                            selected = type == accType,
-                            accentColor = colors.telemetryCyan,
-                            onClick = { type = accType }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nome da Conta ou Cartão") },
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_name_input")
-                )
-                OutlinedTextField(
-                    value = institution,
-                    onValueChange = { institution = it },
-                    label = { Text("Instituição") },
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (type == AccountType.CREDIT_CARD) {
-                    OutlinedTextField(
-                        value = limitText,
-                        onValueChange = { limitText = it },
-                        label = { Text("Limite Total (R$)") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = closingText,
-                            onValueChange = { closingText = it.filter { c -> c.isDigit() }.take(2) },
-                            label = { Text("Fechamento") },
-                            textStyle = justifiedNumericInputStyle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            colors = metallicFieldColors(),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = dueText,
-                            onValueChange = { dueText = it.filter { c -> c.isDigit() }.take(2) },
-                            label = { Text("Vencimento") },
-                            textStyle = justifiedNumericInputStyle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            colors = metallicFieldColors(),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = balanceText,
-                        onValueChange = { balanceText = it },
-                        label = { Text("Saldo Inicial (R$)") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                OutlinedTextField(
-                    value = digits,
-                    onValueChange = { digits = it.filter { c -> c.isDigit() }.take(4) },
-                    label = { Text("Últimos 4 dígitos (opcional)") },
-                    textStyle = justifiedNumericInputStyle,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
+    VexFinMetallicDialogShell(
+        title = "Nova Conta / Cartão",
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        confirmContent = {
             MetallicButton(
                 text = "Cadastrar",
                 tone = FinancialTone.POSITIVE,
@@ -669,13 +640,117 @@ fun NewAccountDialog(
                         digits
                     )
                 },
-                modifier = Modifier.testTag("account_save_button")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_save_button")
             )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = colors.textSecondary) }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    AccountType.CHECKING to "Conta Corrente",
+                    AccountType.SAVINGS to "Poupança",
+                    AccountType.INVESTMENT to "Investimento",
+                    AccountType.CREDIT_CARD to "Cartão Crédito",
+                    AccountType.CASH to "Carteira"
+                ).forEach { (accType, label) ->
+                    MetallicFilterChip(
+                        label = label,
+                        selected = type == accType,
+                        accentColor = colors.telemetryCyan,
+                        onClick = { type = accType }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nome da Conta ou Cartão") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_name_input")
+            )
+            OutlinedTextField(
+                value = institution,
+                onValueChange = { institution = it },
+                label = { Text("Instituição") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (type == AccountType.CREDIT_CARD) {
+                OutlinedTextField(
+                    value = limitText,
+                    onValueChange = { limitText = it },
+                    label = { Text("Limite Total (R$)") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = closingText,
+                        onValueChange = { closingText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("Fechamento") },
+                        textStyle = justifiedNumericInputStyle,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = asymmetricChamferShape(8.dp),
+                        colors = metallicFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = dueText,
+                        onValueChange = { dueText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text("Vencimento") },
+                        textStyle = justifiedNumericInputStyle,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = asymmetricChamferShape(8.dp),
+                        colors = metallicFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = balanceText,
+                    onValueChange = { balanceText = it },
+                    label = { Text("Saldo Inicial (R$)") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            OutlinedTextField(
+                value = digits,
+                onValueChange = { digits = it.filter { c -> c.isDigit() }.take(4) },
+                label = { Text("Últimos 4 dígitos (opcional)") },
+                textStyle = justifiedNumericInputStyle,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable
@@ -691,80 +766,83 @@ fun TransferDialog(
     var amountText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("Transferência entre contas") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = { EngravedText(text = "Transferência Interna", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            if (bankAccounts.size < 2) {
-                Text(
-                    "Cadastre pelo menos duas contas bancárias para realizar transferências.",
-                    color = colors.textSecondary
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EngravedLabel(text = "CONTA DE ORIGEM", style = MaterialTheme.typography.labelSmall)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        bankAccounts.forEach { acc ->
-                            MetallicFilterChip(
-                                label = acc.name,
-                                selected = fromId == acc.id,
-                                accentColor = colors.expenseRed,
-                                onClick = { fromId = acc.id }
-                            )
-                        }
-                    }
-                    EngravedLabel(text = "CONTA DE DESTINO", style = MaterialTheme.typography.labelSmall)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        bankAccounts.forEach { acc ->
-                            MetallicFilterChip(
-                                label = acc.name,
-                                selected = toId == acc.id,
-                                accentColor = colors.incomeGreen,
-                                onClick = { toId = acc.id }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Valor (R$)") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it },
-                        label = { Text("Descrição") },
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (bankAccounts.size >= 2) {
+    VexFinMetallicDialogShell(
+        title = "Transferência Interna",
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        confirmContent = if (bankAccounts.size >= 2) {
+            {
                 MetallicButton(
                     text = "Transferir",
                     tone = FinancialTone.TELEMETRY,
-                    onClick = { onTransfer(fromId, toId, parseAmountToCents(amountText), description) }
+                    onClick = { onTransfer(fromId, toId, parseAmountToCents(amountText), description) },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = colors.textSecondary) }
+        } else null
+    ) {
+        if (bankAccounts.size < 2) {
+            Text(
+                "Cadastre pelo menos duas contas bancárias para realizar transferências.",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                EngravedLabel(text = "CONTA DE ORIGEM", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    bankAccounts.forEach { acc ->
+                        MetallicFilterChip(
+                            label = acc.name,
+                            selected = fromId == acc.id,
+                            accentColor = colors.expenseRed,
+                            onClick = { fromId = acc.id }
+                        )
+                    }
+                }
+                EngravedLabel(text = "CONTA DE DESTINO", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    bankAccounts.forEach { acc ->
+                        MetallicFilterChip(
+                            label = acc.name,
+                            selected = toId == acc.id,
+                            accentColor = colors.incomeGreen,
+                            onClick = { toId = acc.id }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Valor (R$)") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descrição") },
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
-    )
+    }
 }
 
 @Composable
@@ -772,57 +850,16 @@ fun NewVehicleDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, plate: String, odometerKm: Double, ratePerKmCents: Long) -> Unit
 ) {
-    val colors = LocalVexFinColors.current
     var name by remember { mutableStateOf("") }
     var plate by remember { mutableStateOf("") }
     var odoText by remember { mutableStateOf("0") }
     var rateText by remember { mutableStateOf("1,60") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = { EngravedText(text = "Cadastrar Veículo", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Modelo / Apelido") },
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = plate,
-                    onValueChange = { plate = it.uppercase().take(8) },
-                    label = { Text("Placa") },
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = odoText,
-                    onValueChange = { odoText = it },
-                    label = { Text("Hodômetro Atual (km)") },
-                    textStyle = justifiedNumericInputStyle,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = rateText,
-                    onValueChange = { rateText = it },
-                    label = { Text("Taxa Reembolso Trabalho (R$/km)") },
-                    textStyle = justifiedNumericInputStyle,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
+    VexFinMetallicDialogShell(
+        title = "Cadastrar Veículo",
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        confirmContent = {
             MetallicButton(
                 text = "Salvar Veículo",
                 tone = FinancialTone.TELEMETRY,
@@ -833,13 +870,57 @@ fun NewVehicleDialog(
                         odoText.replace(",", ".").toDoubleOrNull() ?: 0.0,
                         parseAmountToCents(rateText)
                     )
-                }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = colors.textSecondary) }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Modelo / Apelido") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = plate,
+                onValueChange = { plate = it.uppercase().take(8) },
+                label = { Text("Placa") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = odoText,
+                onValueChange = { odoText = it },
+                label = { Text("Hodômetro Atual (km)") },
+                textStyle = justifiedNumericInputStyle,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = rateText,
+                onValueChange = { rateText = it },
+                label = { Text("Taxa Reembolso Trabalho (R$/km)") },
+                textStyle = justifiedNumericInputStyle,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable
@@ -870,130 +951,11 @@ fun NewVehicleEventDialog(
     var tollSource by remember { mutableStateOf("Sem Parar") }
     var accountId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = { EngravedText(text = "Novo Evento Veicular", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        VehicleCostType.FUEL to "Abastecimento",
-                        VehicleCostType.MAINTENANCE to "Manutenção",
-                        VehicleCostType.TOLL to "Pedágio",
-                        VehicleCostType.TRIP to "Viagem",
-                        VehicleCostType.OPERATIONAL to "Operacional"
-                    ).forEach { (ct, lbl) ->
-                        MetallicFilterChip(
-                            label = lbl,
-                            selected = costType == ct,
-                            accentColor = colors.telemetryCyan,
-                            onClick = { costType = ct }
-                        )
-                    }
-                }
-
-                EngravedLabel(text = "MODO DE DESLOCAMENTO", style = MaterialTheme.typography.labelSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetallicFilterChip(
-                        label = "Pessoal (Sem reembolso)",
-                        selected = tripMode == TripMode.PERSONAL,
-                        accentColor = colors.steelHighlight,
-                        onClick = { tripMode = TripMode.PERSONAL },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetallicFilterChip(
-                        label = "Trabalho (Reembolso/km)",
-                        selected = tripMode == TripMode.WORK,
-                        accentColor = colors.warningAmber,
-                        onClick = { tripMode = TripMode.WORK },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Descrição") },
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (costType != VehicleCostType.TRIP) {
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Valor (R$)") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (costType == VehicleCostType.TRIP || costType == VehicleCostType.FUEL) {
-                    OutlinedTextField(
-                        value = kmText,
-                        onValueChange = { kmText = it },
-                        label = { Text("Distância (km)") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (costType == VehicleCostType.FUEL) {
-                    OutlinedTextField(
-                        value = litersText,
-                        onValueChange = { litersText = it },
-                        label = { Text("Litros") },
-                        textStyle = justifiedNumericInputStyle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (costType == VehicleCostType.TOLL) {
-                    OutlinedTextField(
-                        value = tollSource,
-                        onValueChange = { tollSource = it },
-                        label = { Text("Fonte Original do Pedágio") },
-                        singleLine = true,
-                        colors = metallicFieldColors(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (accounts.isNotEmpty() && costType != VehicleCostType.TRIP) {
-                    EngravedLabel(text = "CONTA DE DÉBITO", style = MaterialTheme.typography.labelSmall)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        accounts.forEach { acc ->
-                            MetallicFilterChip(
-                                label = acc.name,
-                                selected = accountId == acc.id,
-                                onClick = { accountId = acc.id }
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    VexFinMetallicDialogShell(
+        title = "Novo Evento Veicular",
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        confirmContent = {
             MetallicButton(
                 text = "Registrar",
                 tone = FinancialTone.TELEMETRY,
@@ -1009,13 +971,134 @@ fun NewVehicleEventDialog(
                         if (costType == VehicleCostType.TOLL) tollSource else null,
                         accountId
                     )
-                }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = colors.textSecondary) }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    VehicleCostType.FUEL to "Abastecimento",
+                    VehicleCostType.MAINTENANCE to "Manutenção",
+                    VehicleCostType.TOLL to "Pedágio",
+                    VehicleCostType.TRIP to "Viagem",
+                    VehicleCostType.OPERATIONAL to "Operacional"
+                ).forEach { (ct, lbl) ->
+                    MetallicFilterChip(
+                        label = lbl,
+                        selected = costType == ct,
+                        accentColor = colors.telemetryCyan,
+                        onClick = { costType = ct }
+                    )
+                }
+            }
+
+            EngravedLabel(text = "MODO DE DESLOCAMENTO", style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetallicFilterChip(
+                    label = "Pessoal",
+                    selected = tripMode == TripMode.PERSONAL,
+                    accentColor = colors.steelHighlight,
+                    onClick = { tripMode = TripMode.PERSONAL },
+                    modifier = Modifier.weight(1f)
+                )
+                MetallicFilterChip(
+                    label = "Trabalho (Reemb.)",
+                    selected = tripMode == TripMode.WORK,
+                    accentColor = colors.warningAmber,
+                    onClick = { tripMode = TripMode.WORK },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Descrição") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (costType != VehicleCostType.TRIP) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Valor (R$)") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (costType == VehicleCostType.TRIP || costType == VehicleCostType.FUEL) {
+                OutlinedTextField(
+                    value = kmText,
+                    onValueChange = { kmText = it },
+                    label = { Text("Distância (km)") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (costType == VehicleCostType.FUEL) {
+                OutlinedTextField(
+                    value = litersText,
+                    onValueChange = { litersText = it },
+                    label = { Text("Litros") },
+                    textStyle = justifiedNumericInputStyle,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (costType == VehicleCostType.TOLL) {
+                OutlinedTextField(
+                    value = tollSource,
+                    onValueChange = { tollSource = it },
+                    label = { Text("Fonte Original do Pedágio") },
+                    singleLine = true,
+                    shape = asymmetricChamferShape(8.dp),
+                    colors = metallicFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (accounts.isNotEmpty() && costType != VehicleCostType.TRIP) {
+                EngravedLabel(text = "CONTA DE DÉBITO", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    accounts.forEach { acc ->
+                        MetallicFilterChip(
+                            label = acc.name,
+                            selected = accountId == acc.id,
+                            onClick = { accountId = acc.id }
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1026,52 +1109,50 @@ fun CustomPeriodDialog(
     val colors = LocalVexFinColors.current
     var daysText by remember { mutableStateOf("45") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = { EngravedText(text = "Período Personalizado", style = MaterialTheme.typography.headlineMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Defina a janela em dias retroativos para análise consolidada do painel.",
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(15, 45, 90, 180).forEach { d ->
-                        MetallicFilterChip(
-                            label = "${d}d",
-                            selected = daysText == d.toString(),
-                            onClick = { daysText = d.toString() }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = daysText,
-                    onValueChange = { daysText = it.filter { ch -> ch.isDigit() }.take(4) },
-                    label = { Text("Dias retroativos") },
-                    textStyle = justifiedNumericInputStyle,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    colors = metallicFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
+    VexFinMetallicDialogShell(
+        title = "Período Personalizado",
+        accent = SteelAccent.EMERALD,
+        onDismiss = onDismiss,
+        confirmContent = {
             MetallicButton(
                 text = "Aplicar",
                 tone = FinancialTone.POSITIVE,
                 onClick = {
                     val days = daysText.toIntOrNull()?.coerceIn(1, 3650) ?: 30
                     onApplyDays(days)
-                }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = colors.textSecondary) }
         }
-    )
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Defina a janela em dias retroativos para análise consolidada do painel.",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(15, 45, 90, 180).forEach { d ->
+                    MetallicFilterChip(
+                        label = "${d}d",
+                        selected = daysText == d.toString(),
+                        onClick = { daysText = d.toString() }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = daysText,
+                onValueChange = { daysText = it.filter { ch -> ch.isDigit() }.take(4) },
+                label = { Text("Dias retroativos") },
+                textStyle = justifiedNumericInputStyle,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = metallicFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable
@@ -1080,45 +1161,42 @@ fun PeriodConflictResolutionDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalVexFinColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.graphiteDeep,
-        title = {
-            EngravedText(
-                text = "Conflito em Período Protegido",
-                style = MaterialTheme.typography.headlineMedium,
-                tone = FinancialTone.WARNING
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = conflict.reason,
-                    color = colors.textPrimary,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "O VexFin bloqueia sobrescritas silenciosas em períodos fechados ou conciliados. Deseja autorizar manualmente esta alteração e registrar no histórico de auditoria?",
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        },
-        confirmButton = {
+    VexFinMetallicDialogShell(
+        title = "Conflito em Período Protegido",
+        titleTone = FinancialTone.WARNING,
+        accent = SteelAccent.AMBER,
+        onDismiss = onDismiss,
+        dismissLabel = "Manter Protegido",
+        confirmContent = {
             MetallicButton(
-                text = "Autorizar Manualmente",
+                text = "Autorizar",
                 tone = FinancialTone.WARNING,
                 onClick = conflict.onApproveOverride,
-                modifier = Modifier.testTag("approve_period_override_button")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("approve_period_override_button")
             )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Manter Protegido", color = colors.textSecondary)
-            }
         }
-    )
+    ) {
+        DebossedWellBox(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 12.dp,
+            accent = SteelAccent.AMBER,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            Text(
+                text = conflict.reason,
+                color = colors.textPrimary,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "O VexFin bloqueia sobrescritas silenciosas em períodos fechados ou conciliados. Deseja autorizar manualmente esta alteração e registrar no histórico de auditoria?",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
 }
 
 /**
@@ -1216,12 +1294,13 @@ fun CategoryExpensesDetailDialog(
                         modifier = Modifier.weight(1.25f),
                         cornerRadius = 13.dp,
                         accent = accent,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         EngravedLabel(
                             text = "TOTAL DA CLASSE",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted,
+                            autoSize = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -1244,12 +1323,13 @@ fun CategoryExpensesDetailDialog(
                         modifier = Modifier.weight(1f),
                         cornerRadius = 13.dp,
                         accent = SteelAccent.NONE,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         EngravedLabel(
                             text = "LANÇAMENTOS",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted,
+                            autoSize = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -1258,6 +1338,7 @@ fun CategoryExpensesDetailDialog(
                             style = NumericKpiStyle,
                             tone = FinancialTone.NEUTRAL,
                             textAlign = TextAlign.End,
+                            autoSize = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(3.dp))
@@ -1323,7 +1404,7 @@ fun CategoryExpensesDetailDialog(
                             val itemModifier = if (onTransactionClick != null) {
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(asymmetricChamferShape(10.dp))
                                     .clickable { onTransactionClick(tx) }
                                     .testTag("category_detail_tx_${tx.id}")
                             } else {
@@ -1355,7 +1436,8 @@ fun CategoryExpensesDetailDialog(
                                         EngravedLabel(
                                             text = "$accName • ${CurrencyFormatter.formatShortDate(dateMillis)}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted
+                                            color = colors.textMuted,
+                                            autoSize = true
                                         )
                                         if (tx.notes.isNotBlank()) {
                                             Spacer(modifier = Modifier.height(2.dp))
@@ -1367,9 +1449,9 @@ fun CategoryExpensesDetailDialog(
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Column(
-                                        modifier = Modifier.width(114.dp),
+                                        modifier = Modifier.widthIn(min = 108.dp, max = 148.dp),
                                         horizontalAlignment = Alignment.End
                                     ) {
                                         JustifiedEngravedCurrency(
@@ -1384,6 +1466,7 @@ fun CategoryExpensesDetailDialog(
                                             style = MaterialTheme.typography.labelSmall,
                                             tone = statusTone,
                                             textAlign = TextAlign.End,
+                                            autoSize = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         if (tx.status == TransactionStatus.PARTIALLY_SETTLED) {
@@ -1392,6 +1475,7 @@ fun CategoryExpensesDetailDialog(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.textMuted,
                                                 textAlign = TextAlign.End,
+                                                autoSize = true,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
