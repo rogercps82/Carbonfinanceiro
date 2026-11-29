@@ -15,6 +15,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE isActive = 1")
     suspend fun getActiveAccountsOnce(): List<AccountEntity>
 
+    @Query("SELECT * FROM accounts")
+    suspend fun getAllOnce(): List<AccountEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(account: AccountEntity)
 

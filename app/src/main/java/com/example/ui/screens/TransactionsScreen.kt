@@ -126,7 +126,7 @@ fun TransactionsScreen(
                 .widthIn(max = 760.dp)
                 .testTag("transactions_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Row(
@@ -467,6 +467,7 @@ private fun TransactionMetallicRow(
                     EngravedText(
                         text = tx.title,
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isPeriodLocked) {
@@ -510,10 +511,10 @@ private fun TransactionMetallicRow(
                 Column(horizontalAlignment = Alignment.End) {
                     val signedCents = if (tx.type == TransactionType.EXPENSE) -tx.plannedAmountCents else tx.plannedAmountCents
                     DebossedWellBox(
-                        modifier = Modifier.widthIn(min = 114.dp, max = 148.dp),
+                        modifier = Modifier.widthIn(min = 104.dp, max = 142.dp),
                         cornerRadius = 10.dp,
                         accent = accent,
-                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         JustifiedEngravedCurrency(
                             amountCents = signedCents,

@@ -1,10 +1,13 @@
 package com.example.ui.backup
 
+import com.example.data.backup.ManualExportAuditOutcome
+import com.example.data.backup.VexFinBackupCoordinator
 import com.example.data.backup.VexFinBackupManager
 import com.example.data.backup.VexFinPreparedExport
 import com.example.data.local.VexFinDatabase
 import com.example.domain.backup.DatabaseOccupancyCounts
 import com.example.domain.backup.DatabaseOccupancyResult
+import com.example.domain.backup.ManualBackupStatus
 import com.example.domain.backup.VexFinBackupCodec
 import com.example.domain.backup.VexFinBackupContract
 import com.example.domain.backup.VexFinBackupRestoreOutcome
@@ -18,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -156,7 +161,8 @@ class VexFinBackupUiController(
     private val backupManager: VexFinBackupManager,
     private val currentAppVersion: String = VexFinBackupManager.DEFAULT_APP_VERSION,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onRestoreSucceeded: () -> Unit = {}
+    private val onRestoreSucceeded: () -> Unit = {},
+    private val backupCoordinator: VexFinBackupCoordinator? = null
 ) {
     private val _uiState = MutableStateFlow<VexFinBackupUiState>(VexFinBackupUiState.Idle)
     val uiState: StateFlow<VexFinBackupUiState> = _uiState.asStateFlow()
@@ -191,9 +197,11 @@ class VexFinBackupUiController(
      * [VexFinBackupUiState.SelectingFile] so the UI opens SAF `CreateDocument`.
      */
     suspend fun startExportPreparation(): Boolean {
+        backupCoordinator?.cancelPendingDebouncedAutoBackup()
         if (!acquireWorkGate()) return false
         clearPendingRestoreState()
         preparedExport = null
+        backupCoordinator?.onManualExportStarted()
         _uiState.value = VexFinBackupUiState.Exporting(
             statusLabel = "Preparando e validando snapshot completo..."
         )
@@ -201,10 +209,19 @@ class VexFinBackupUiController(
             val result = backupManager.prepareFullExport()
             when (result) {
                 is VexFinPreparedExport.Error -> {
+                    val safeMsg = sanitizeUserError(result.message)
+                    val safeClasses = result.details.map(VexFinBackupManager::classifyValidationErrorAnonymously).distinct()
+                    runCatching {
+                        android.util.Log.w(
+                            "VexFinBackupUiDiag",
+                            "stage=EXPORT_PREP_ERROR detailCount=${result.details.size} classes=$safeClasses"
+                        )
+                    }
+                    backupCoordinator?.onManualExportFailedBeforeWrite(safeMsg)
                     _uiState.value = VexFinBackupUiState.Error(
                         operation = VexFinBackupOperationKind.EXPORT,
                         title = "Falha ao preparar backup",
-                        message = sanitizeUserError(result.message),
+                        message = safeMsg,
                         details = result.details.map(::sanitizeUserError).filter { it.isNotBlank() }
                     )
                     activeWorkGuard.set(false)
@@ -227,10 +244,18 @@ class VexFinBackupUiController(
                 activeWorkGuard.set(false)
                 throw t
             }
+            runCatching {
+                android.util.Log.w(
+                    "VexFinBackupUiDiag",
+                    "stage=EXPORT_PREP_EXCEPTION type=${t::class.java.simpleName}"
+                )
+            }
+            val msg = "Não foi possível preparar os dados para exportação. Tente novamente."
+            backupCoordinator?.onManualExportFailedBeforeWrite(msg)
             _uiState.value = VexFinBackupUiState.Error(
                 operation = VexFinBackupOperationKind.EXPORT,
                 title = "Falha ao preparar backup",
-                message = "Não foi possível preparar os dados para exportação. Tente novamente."
+                message = msg
             )
             activeWorkGuard.set(false)
             false
@@ -252,6 +277,14 @@ class VexFinBackupUiController(
             operation = VexFinBackupOperationKind.EXPORT,
             message = "Exportação cancelada. Nenhum arquivo foi gravado e os dados permanecem inalterados."
         )
+    }
+
+    suspend fun onExportCancelledAndSync() {
+        onExportCancelled()
+        backupCoordinator?.onManualExportCancelled()
+        if (backupCoordinator?.state?.value?.autoBackupStatus == com.example.domain.backup.AutoBackupStatus.PENDING) {
+            backupCoordinator.scheduleDebouncedAutoBackup()
+        }
     }
 
     /**
@@ -276,6 +309,7 @@ class VexFinBackupUiController(
         )
 
         try {
+            var concurrentMutationPending = false
             val verifiedSizeBytes = withContext(ioDispatcher) {
                 // 1. Stream-write prepared ".vexfin" bytes to SAF OutputStream in 16 KB chunks
                 target.openOutputStream().use { out ->
@@ -289,38 +323,66 @@ class VexFinBackupUiController(
                     out.flush()
                 }
 
-                // 2. Mandatory post-write verification by re-opening the written SAF document
+                backupCoordinator?.onManualExportWrittenAwaitingAudit(resolvedDisplayName)
+                _uiState.value = VexFinBackupUiState.Exporting(
+                    fileName = resolvedDisplayName,
+                    statusLabel = "Executando auditoria completa pós-gravação..."
+                )
+
+                // 2. Mandatory post-write verification & audit by re-opening the written SAF document
                 val verifyStream = target.openVerificationInputStream()
                     ?: throw IOException("Não foi possível reabrir o arquivo gravado para confirmação de integridade.")
 
-                val revalidated = verifyStream.use { input ->
-                    VexFinBackupCodec.decodeAndValidateStream(input)
-                }
-                when (revalidated) {
-                    is VexFinBackupValidationResult.Invalid -> {
-                        throw IOException(
-                            "O arquivo gravado falhou na verificação pós-gravação: ${revalidated.errors.firstOrNull() ?: "conteúdo inconsistente"}."
-                        )
+                val reportedSize = target.queryWrittenSizeBytes()
+                if (backupCoordinator != null) {
+                    val outcome = backupCoordinator.auditAndFinalizeManualExport(
+                        reopenedStream = verifyStream,
+                        actualWrittenSizeBytes = reportedSize,
+                        fileName = resolvedDisplayName,
+                        preparedSnapshot = snapshot
+                    )
+                    when (outcome) {
+                        is ManualExportAuditOutcome.Failed -> {
+                            throw IOException(outcome.message)
+                        }
+                        is ManualExportAuditOutcome.Passed -> {
+                            concurrentMutationPending = outcome.pendingDueToConcurrentMutation
+                        }
                     }
-                    is VexFinBackupValidationResult.Valid -> {
-                        val parsed = revalidated.backup
-                        if (!parsed.archiveSha256.equals(snapshot.archiveSha256, ignoreCase = true) ||
-                            !parsed.integrity.rootSha256.equals(snapshot.rootSha256, ignoreCase = true)
-                        ) {
-                            throw IOException("O arquivo gravado não corresponde à assinatura de integridade esperada.")
+                } else {
+                    val revalidated = verifyStream.use { input ->
+                        VexFinBackupCodec.decodeAndValidateStream(input)
+                    }
+                    when (revalidated) {
+                        is VexFinBackupValidationResult.Invalid -> {
+                            throw IOException(
+                                "O arquivo gravado falhou na verificação pós-gravação: ${revalidated.errors.firstOrNull() ?: "conteúdo inconsistente"}."
+                            )
+                        }
+                        is VexFinBackupValidationResult.Valid -> {
+                            val parsed = revalidated.backup
+                            if (!parsed.archiveSha256.equals(snapshot.archiveSha256, ignoreCase = true) ||
+                                !parsed.integrity.rootSha256.equals(snapshot.rootSha256, ignoreCase = true)
+                            ) {
+                                throw IOException("O arquivo gravado não corresponde à assinatura de integridade esperada.")
+                            }
                         }
                     }
                 }
 
-                target.queryWrittenSizeBytes()?.takeIf { it > 0L } ?: snapshot.sizeBytes
+                reportedSize?.takeIf { it > 0L } ?: snapshot.sizeBytes
             }
 
             preparedExport = null
             activeWorkGuard.set(false)
             _uiState.value = VexFinBackupUiState.Success(
                 operation = VexFinBackupOperationKind.EXPORT,
-                title = "Backup exportado com sucesso",
-                message = "Arquivo '.vexfin' gravado e verificado integralmente (SHA-256 validado).",
+                title = "Backup exportado e auditado com sucesso",
+                message = if (concurrentMutationPending) {
+                    "Arquivo '.vexfin' gravado e aprovado na auditoria, porém alterações feitas durante a exportação mantêm uma nova pendência manual."
+                } else {
+                    "Arquivo '.vexfin' gravado, reaberto e aprovado integralmente na auditoria pós-backup."
+                },
                 fileName = resolvedDisplayName,
                 fileSizeBytes = verifiedSizeBytes,
                 recordCounts = snapshot.manifest.recordCounts,
@@ -333,12 +395,18 @@ class VexFinBackupUiController(
                 activeWorkGuard.set(false)
                 throw t
             }
+            val safeError = sanitizeUserError(
+                t.message ?: "Não foi possível gravar ou verificar o arquivo de backup no local escolhido."
+            )
+            if (backupCoordinator != null && backupCoordinator.state.value.manualBackupStatus != ManualBackupStatus.FAILED) {
+                backupCoordinator.onManualExportFailedBeforeWrite(safeError)
+            }
             preparedExport = null
             activeWorkGuard.set(false)
             _uiState.value = VexFinBackupUiState.Error(
                 operation = VexFinBackupOperationKind.EXPORT,
-                title = "Erro ao gravar backup",
-                message = sanitizeUserError(t.message ?: "Não foi possível gravar ou verificar o arquivo de backup no local escolhido.")
+                title = "Erro ao gravar ou auditar backup",
+                message = safeError
             )
         }
     }
@@ -352,6 +420,7 @@ class VexFinBackupUiController(
      * Rejects invocation if another operation is already active.
      */
     fun beginRestoreFileSelection(): Boolean {
+        backupCoordinator?.cancelPendingDebouncedAutoBackup()
         if (!acquireWorkGate()) return false
         preparedExport = null
         clearPendingRestoreState()
@@ -380,13 +449,35 @@ class VexFinBackupUiController(
     }
 
     /**
+     * Inspects an internal private auto-backup file using the exact same validation + occupancy
+     * confirmation flow without bypassing overwrite protections.
+     */
+    suspend fun inspectInternalAutoBackupFile(file: File) {
+        backupCoordinator?.cancelPendingDebouncedAutoBackup()
+        if (!acquireWorkGate()) return
+        preparedExport = null
+        clearPendingRestoreState()
+        val fileSource = object : VexFinSafReadSource {
+            override val displayName: String = file.name
+            override val sizeBytes: Long? = file.length()
+            override fun openInputStream(): InputStream = FileInputStream(file)
+        }
+        inspectSelectedRestoreSource(fileSource, alreadyHoldsGate = true)
+    }
+
+    /**
      * Step 3-6 of Restore: streams the selected SAF document directly through
      * [VexFinBackupCodec.decodeAndValidateStream] (no duplicate in-memory byte copy),
      * then checks current database occupancy via [VexFinBackupManager.inspectDatabaseOccupancy].
      */
-    suspend fun inspectSelectedRestoreSource(source: VexFinSafReadSource) {
+    suspend fun inspectSelectedRestoreSource(
+        source: VexFinSafReadSource,
+        alreadyHoldsGate: Boolean = false
+    ) {
         val current = _uiState.value
-        if (current !is VexFinBackupUiState.SelectingFile || current.operation != VexFinBackupOperationKind.RESTORE) {
+        if (!alreadyHoldsGate &&
+            (current !is VexFinBackupUiState.SelectingFile || current.operation != VexFinBackupOperationKind.RESTORE)
+        ) {
             // Also guard against direct invocation while busy with another operation
             if (!acquireWorkGate()) return
         }
@@ -535,6 +626,7 @@ class VexFinBackupUiController(
                 is VexFinBackupRestoreOutcome.Restored -> {
                     clearPendingRestoreState()
                     activeWorkGuard.set(false)
+                    backupCoordinator?.onRestoreCompleted(outcome.manifest)
                     onRestoreSucceeded()
                     _uiState.value = VexFinBackupUiState.Success(
                         operation = VexFinBackupOperationKind.RESTORE,
@@ -612,6 +704,17 @@ class VexFinBackupUiController(
         val current = _uiState.value
         if (current.isBusy || current is VexFinBackupUiState.AwaitingConfirmation) return
         _uiState.value = VexFinBackupUiState.Idle
+    }
+
+    /**
+     * Clears a stale EXPORT Success banner when subsequent persisted data mutations reactivate
+     * `manualBackupPending`, preventing contradictory "Backup exportado com sucesso" vs pending UI.
+     */
+    fun clearStaleExportSuccessIfPending() {
+        val current = _uiState.value
+        if (current is VexFinBackupUiState.Success && current.operation == VexFinBackupOperationKind.EXPORT) {
+            _uiState.value = VexFinBackupUiState.Idle
+        }
     }
 
     // =========================================================================

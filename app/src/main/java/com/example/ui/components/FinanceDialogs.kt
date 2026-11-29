@@ -763,6 +763,15 @@ fun TransferDialog(
     val bankAccounts = remember(accounts) { accounts.filter { it.type != AccountType.CREDIT_CARD } }
     var fromId by remember { mutableStateOf(bankAccounts.firstOrNull()?.id.orEmpty()) }
     var toId by remember { mutableStateOf(bankAccounts.getOrNull(1)?.id ?: bankAccounts.firstOrNull()?.id.orEmpty()) }
+    LaunchedEffect(bankAccounts) {
+        if (bankAccounts.none { it.id == fromId }) {
+            fromId = bankAccounts.firstOrNull()?.id.orEmpty()
+        }
+        if (bankAccounts.none { it.id == toId } || (bankAccounts.size >= 2 && toId == fromId)) {
+            toId = bankAccounts.firstOrNull { it.id != fromId }?.id
+                ?: bankAccounts.firstOrNull()?.id.orEmpty()
+        }
+    }
     var amountText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("Transferência entre contas") }
 
@@ -951,35 +960,73 @@ fun NewVehicleEventDialog(
     var tollSource by remember { mutableStateOf("Sem Parar") }
     var accountId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
 
+    LaunchedEffect(vehicles) {
+        if (vehicles.none { it.id == vehicleId }) {
+            vehicleId = vehicles.firstOrNull()?.id.orEmpty()
+        }
+    }
+    LaunchedEffect(accounts) {
+        if (accountId != null && accounts.none { it.id == accountId }) {
+            accountId = accounts.firstOrNull()?.id
+        } else if (accountId == null && accounts.isNotEmpty()) {
+            accountId = accounts.firstOrNull()?.id
+        }
+    }
+
     VexFinMetallicDialogShell(
         title = "Novo Evento Veicular",
         accent = SteelAccent.CYAN,
         onDismiss = onDismiss,
-        confirmContent = {
-            MetallicButton(
-                text = "Registrar",
-                tone = FinancialTone.TELEMETRY,
-                onClick = {
-                    onSave(
-                        vehicleId,
-                        costType,
-                        tripMode,
-                        description,
-                        parseAmountToCents(amountText),
-                        kmText.replace(",", ".").toDoubleOrNull() ?: 0.0,
-                        litersText.replace(",", ".").toDoubleOrNull() ?: 0.0,
-                        if (costType == VehicleCostType.TOLL) tollSource else null,
-                        accountId
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        confirmContent = if (vehicles.isNotEmpty()) {
+            {
+                MetallicButton(
+                    text = "Registrar",
+                    tone = FinancialTone.TELEMETRY,
+                    onClick = {
+                        onSave(
+                            vehicleId,
+                            costType,
+                            tripMode,
+                            description,
+                            parseAmountToCents(amountText),
+                            kmText.replace(",", ".").toDoubleOrNull() ?: 0.0,
+                            litersText.replace(",", ".").toDoubleOrNull() ?: 0.0,
+                            if (costType == VehicleCostType.TOLL) tollSource else null,
+                            accountId
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else null
     ) {
+        if (vehicles.isEmpty()) {
+            Text(
+                "Cadastre primeiro um veículo para registrar eventos e custos veiculares.",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (vehicles.size > 1) {
+                EngravedLabel(text = "VEÍCULO", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    vehicles.forEach { veh ->
+                        MetallicFilterChip(
+                            label = veh.name,
+                            selected = vehicleId == veh.id,
+                            accentColor = colors.telemetryCyan,
+                            onClick = { vehicleId = veh.id }
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1097,6 +1144,7 @@ fun NewVehicleEventDialog(
                     }
                 }
             }
+        }
         }
     }
 }

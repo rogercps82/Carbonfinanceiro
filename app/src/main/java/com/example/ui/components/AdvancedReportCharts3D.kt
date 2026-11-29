@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.testTag
@@ -177,12 +176,23 @@ fun InteractiveEvolutionChart3D(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(162.dp)
+                    .height(168.dp)
             ) {
-                val chartBottom = size.height - 6.dp.toPx()
-                val chartTop = 10.dp.toPx()
+                val chartBottom = size.height - 8.dp.toPx()
+                val chartTop = 12.dp.toPx()
                 val usableH = (chartBottom - chartTop).coerceAtLeast(12f)
 
+                val groupW = size.width / points.size.coerceAtLeast(1)
+                val barW = (groupW * 0.24f).coerceIn(5.dp.toPx(), 14.dp.toPx())
+                val depthX = (barW * 0.36f).coerceIn(2.5.dp.toPx(), 5.5.dp.toPx())
+                val depthY = depthX * 0.65f
+                val pairGap = (depthX + 1.5.dp.toPx()).coerceAtMost(groupW * 0.18f)
+                val netCoords = mutableListOf<Offset>()
+
+                draw3DChartFloorPlane(
+                    chartBottom = chartBottom,
+                    depthY = depthY + 2.dp.toPx()
+                )
                 drawAutovexTechnicalGrid(
                     chartTop = chartTop,
                     chartBottom = chartBottom,
@@ -190,14 +200,8 @@ fun InteractiveEvolutionChart3D(
                     verticalDivisions = points.size.coerceIn(2, 6)
                 )
 
-                val groupW = size.width / points.size.coerceAtLeast(1)
-                val barW = (groupW * 0.27f).coerceIn(5.dp.toPx(), 15.dp.toPx())
-                val netCoords = mutableListOf<Offset>()
-                val greenBase = Color(0xFF1F6E47)
-                val redBase = Color(0xFF8C2A34)
-
                 points.forEachIndexed { idx, pt ->
-                    val centerX = idx * groupW + groupW / 2f
+                    val centerX = idx * groupW + groupW / 2f - depthX * 0.3f
                     val isSelected = idx == selectedIndex
 
                     if (isSelected) {
@@ -210,45 +214,45 @@ fun InteractiveEvolutionChart3D(
                     }
 
                     val incH = ((incOf(pt).toFloat() / maxBar.toFloat()) * usableH)
-                        .coerceAtLeast(if (incOf(pt) > 0L) 4.dp.toPx() else 0f)
+                        .coerceAtLeast(if (incOf(pt) > 0L) 5.dp.toPx() else 0f)
                     if (incH > 0f) {
-                        val leftX = centerX - barW - 1.5.dp.toPx()
+                        val leftX = centerX - barW - pairGap * 0.5f
                         val topY = chartBottom - incH
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(colors.incomeGreen, greenBase),
-                                startY = topY,
-                                endY = chartBottom
-                            ),
-                            topLeft = Offset(leftX, topY),
-                            size = Size(barW, incH),
-                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                        draw3DMetallicColumn(
+                            left = leftX,
+                            top = topY,
+                            width = barW,
+                            height = incH,
+                            baseColor = colors.incomeGreen,
+                            depthX = depthX,
+                            depthY = depthY,
+                            isHighlighted = isSelected
                         )
                     }
 
                     val expH = ((expOf(pt).toFloat() / maxBar.toFloat()) * usableH)
-                        .coerceAtLeast(if (expOf(pt) > 0L) 4.dp.toPx() else 0f)
+                        .coerceAtLeast(if (expOf(pt) > 0L) 5.dp.toPx() else 0f)
                     if (expH > 0f) {
-                        val rightX = centerX + 1.5.dp.toPx()
+                        val rightX = centerX + pairGap * 0.5f
                         val topY = chartBottom - expH
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(colors.expenseRed, redBase),
-                                startY = topY,
-                                endY = chartBottom
-                            ),
-                            topLeft = Offset(rightX, topY),
-                            size = Size(barW, expH),
-                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                        draw3DMetallicColumn(
+                            left = rightX,
+                            top = topY,
+                            width = barW,
+                            height = expH,
+                            baseColor = colors.expenseRed,
+                            depthX = depthX,
+                            depthY = depthY,
+                            isHighlighted = isSelected
                         )
                     }
 
                     val normNet = (netOf(pt) - minNet).toFloat() / netSpan.toFloat()
                     val netY = chartTop + usableH * (1f - normNet * 0.84f - 0.08f)
-                    netCoords.add(Offset(centerX, netY))
+                    netCoords.add(Offset(idx * groupW + groupW / 2f, netY))
                 }
 
-                // Luminous AUTOVEX trajectory line over the grouped bars
+                // Precision net-result trajectory line over the 3D grouped columns
                 drawAutovexLuminousLine(
                     coords = netCoords,
                     baselineY = chartBottom,

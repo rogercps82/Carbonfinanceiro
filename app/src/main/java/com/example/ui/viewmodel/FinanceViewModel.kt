@@ -12,10 +12,17 @@ import com.example.data.local.ReimbursementEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
+import androidx.room.InvalidationTracker
+import com.example.data.backup.VexFinAutoBackupJobService
+import com.example.data.backup.VexFinBackupCoordinator
 import com.example.data.backup.VexFinBackupManager
+import com.example.data.local.RoomSqliteRevisionSource
 import com.example.data.local.VexFinDatabase
+import com.example.data.local.VexFinRevisionSqliteBridge
 import com.example.data.repository.FinanceRepository
 import com.example.data.repository.OperationResult
+import com.example.domain.backup.AutoBackupCopyMetadata
+import com.example.domain.backup.VexFinBackupControlState
 import com.example.ui.backup.VexFinBackupUiController
 import com.example.ui.backup.VexFinBackupUiState
 import com.example.ui.backup.VexFinSafReadSource
@@ -118,7 +125,35 @@ data class FinanceUiState(
 class FinanceViewModel(application: Application) : AndroidViewModel(application) {
     private val database = VexFinDatabase.getInstance(application)
     private val trustStore = AndroidKeystoreAdxTrustStore(application)
-    val repository = FinanceRepository(database, trustStore)
+    private val revisionSource = RoomSqliteRevisionSource(database)
+
+    private val backupManager: VexFinBackupManager = VexFinBackupManager.create(
+        context = application,
+        database = database,
+        adxTrustStore = trustStore
+    )
+
+    val backupCoordinator: VexFinBackupCoordinator = VexFinBackupCoordinator(
+        filesDir = application.filesDir,
+        backupManager = backupManager,
+        revisionSource = revisionSource,
+        scope = viewModelScope,
+        systemJobSchedulerHook = { delayMs ->
+            VexFinAutoBackupJobService.schedule(application, minimumLatencyMs = delayMs)
+        }
+    )
+
+    val backupControlState: StateFlow<VexFinBackupControlState> = backupCoordinator.state
+
+    val repository = FinanceRepository(
+        db = database,
+        adxTrustStore = trustStore,
+        onDataCommitted = { reason ->
+            viewModelScope.launch {
+                backupCoordinator.onDatabaseCommitted(reasonOverride = reason)
+            }
+        }
+    )
 
     private val _adxReceiverState = MutableStateFlow(
         AdxReceiverUiState(
@@ -132,14 +167,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     )
     val adxReceiverState: StateFlow<AdxReceiverUiState> = _adxReceiverState.asStateFlow()
 
-    private val backupManager: VexFinBackupManager = VexFinBackupManager.create(
-        context = application,
-        database = database,
-        adxTrustStore = trustStore
-    )
-
     private val backupController = VexFinBackupUiController(
         backupManager = backupManager,
+        backupCoordinator = backupCoordinator,
         onRestoreSucceeded = {
             // Room Flows automatically refresh all financial screens without recreating the DB.
             // Refresh only non-Room public ADX pairing fingerprint cached in memory.
@@ -301,13 +331,40 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         initialValue = FinanceUiState()
     )
 
+    private val roomTableRevisionObserver = object : InvalidationTracker.Observer(
+        VexFinRevisionSqliteBridge.TRACKED_TABLES.toTypedArray()
+    ) {
+        override fun onInvalidated(tables: Set<String>) {
+            viewModelScope.launch {
+                backupCoordinator.onDatabaseCommitted(
+                    reasonOverride = tables.firstOrNull()?.let { "ROOM_${it.uppercase()}" }
+                )
+            }
+        }
+    }
+
     init {
+        database.invalidationTracker.addObserver(roomTableRevisionObserver)
+        viewModelScope.launch {
+            backupCoordinator.state
+                .map { it.manualBackupPending to it.currentRevision }
+                .distinctUntilChanged()
+                .collect { (pending, _) ->
+                    if (pending) {
+                        backupController.clearStaleExportSuccessIfPending()
+                    }
+                }
+        }
         viewModelScope.launch {
             repository.ensureStructuralDefaults()
-        }
-        viewModelScope.launch {
             backupManager.recoverPendingAttachmentPromotionIfNeeded()
+            backupCoordinator.initializeAndSyncWithDatabase()
         }
+    }
+
+    override fun onCleared() {
+        runCatching { database.invalidationTracker.removeObserver(roomTableRevisionObserver) }
+        super.onCleared()
     }
 
     fun selectPeriodFilter(type: PeriodFilterType) {
@@ -950,7 +1007,26 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onVexFinBackupExportCancelled() {
-        backupController.onExportCancelled()
+        viewModelScope.launch {
+            backupController.onExportCancelledAndSync()
+        }
+    }
+
+    fun triggerAutoBackupNow() {
+        viewModelScope.launch {
+            backupCoordinator.runAutoBackupNow(triggerSource = "USER_REQUEST")
+        }
+    }
+
+    fun restoreFromInternalAutoBackupCopy(copy: AutoBackupCopyMetadata) {
+        val file = backupCoordinator.resolveAutoBackupFileForCopy(copy)
+        if (file == null) {
+            _feedback.value = "Cópia automática selecionada não está mais disponível no armazenamento interno."
+            return
+        }
+        viewModelScope.launch {
+            backupController.inspectInternalAutoBackupFile(file)
+        }
     }
 
     fun startVexFinBackupRestoreSelection() {

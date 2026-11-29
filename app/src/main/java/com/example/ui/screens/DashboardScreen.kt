@@ -101,7 +101,8 @@ fun DashboardScreen(
     onNavigateToVehicles: () -> Unit,
     onShiftMonth: (Int) -> Unit = {},
     onSelectMonthYear: (Int, Int) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyStatusBarsPadding: Boolean = true
 ) {
     val colors = LocalVexFinColors.current
     val summary = state.summary
@@ -118,11 +119,11 @@ fun DashboardScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
                     .widthIn(max = 760.dp)
                     .testTag("dashboard_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Header on 3D Carbon Fiber background with quick return to SAÚDE FINANCEIRA
                 item {
@@ -427,7 +428,7 @@ fun DashboardScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     KpiSteelTile(
                         title = "RECEITAS",
@@ -460,7 +461,7 @@ fun DashboardScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     KpiSteelTile(
                         title = "A PAGAR",
@@ -784,6 +785,7 @@ fun WeeklyReimbursementCyclesCard(
                 modifier = Modifier.weight(1f)
             )
             if (onNavigateToVehicles != null) {
+                Spacer(modifier = Modifier.width(8.dp))
                 MetallicFilterChip(
                     label = "Detalhes",
                     selected = false,
@@ -1013,9 +1015,9 @@ fun SectionPlateHeader(
             imageVector = icon,
             contentDescription = null,
             tint = colors.steelHighlight,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(19.dp)
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(7.dp))
         Column {
             EngravedText(
                 text = title,

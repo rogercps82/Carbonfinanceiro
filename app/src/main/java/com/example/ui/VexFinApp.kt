@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -97,11 +95,11 @@ import com.example.domain.model.ExternalSourceSystem
 import com.example.domain.model.SyncState
 import com.example.domain.model.TransactionStatus
 import com.example.domain.model.TransactionType
-import com.example.ui.components.CarbonFiberBackground
 import com.example.ui.components.CustomPeriodDialog
 import com.example.ui.components.DeleteTransactionConfirmDialog
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.ManageCategoriesDialog
+import com.example.ui.components.NaturalSteelPlateBackground
 import com.example.ui.components.NewAccountDialog
 import com.example.ui.components.NewTransactionDialog
 import com.example.ui.components.NewVehicleDialog
@@ -110,6 +108,7 @@ import com.example.ui.components.PeriodConflictResolutionDialog
 import com.example.ui.components.ProtectedTransactionDialog
 import com.example.ui.components.TransactionHistoryDialog
 import com.example.ui.components.TransferDialog
+import com.example.ui.components.VexFinGlobalManualBackupPendingBanner
 import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.components.buildSymmetricalChamferPath
 import com.example.ui.components.buildTopLeftHighlightPath
@@ -167,6 +166,7 @@ fun VexFinApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val adxReceiverState by viewModel.adxReceiverState.collectAsStateWithLifecycle()
     val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
+    val backupControlState by viewModel.backupControlState.collectAsStateWithLifecycle()
     val colors = LocalVexFinColors.current
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -186,6 +186,7 @@ fun VexFinApp(
     var showNewVehicle by remember { mutableStateOf(false) }
     var showNewVehicleEvent by remember { mutableStateOf(false) }
     var showCustomPeriod by remember { mutableStateOf(false) }
+    var openBackupTabSignal by remember { mutableStateOf(0) }
 
     fun resolveProtectionReason(tx: TransactionEntity, allowTransfer: Boolean): String? {
         if (tx.status == TransactionStatus.CANCELLED) {
@@ -236,6 +237,7 @@ fun VexFinApp(
     }
 
     fun navigateToModule(route: String) {
+        if (route == currentRoute) return
         navController.navigate(route) {
             popUpTo(VexFinRoutes.HEALTH_HOME) {
                 inclusive = false
@@ -247,21 +249,46 @@ fun VexFinApp(
     }
 
     fun returnToHealthHome() {
-        navController.navigate(VexFinRoutes.HEALTH_HOME) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                inclusive = true
+        if (currentRoute == VexFinRoutes.HEALTH_HOME) return
+        val popped = navController.popBackStack(VexFinRoutes.HEALTH_HOME, inclusive = false)
+        if (!popped) {
+            navController.navigate(VexFinRoutes.HEALTH_HOME) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    inclusive = false
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
             }
-            launchSingleTop = true
         }
     }
 
-    CarbonFiberBackground {
+    NaturalSteelPlateBackground {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 680.dp
 
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    AnimatedVisibility(
+                        visible = backupControlState.manualBackupPending,
+                        enter = fadeIn(tween(220)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it },
+                        exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it }
+                    ) {
+                        VexFinGlobalManualBackupPendingBanner(
+                            controlState = backupControlState,
+                            onOpenBackupSection = {
+                                openBackupTabSignal += 1
+                                navigateToModule(VexFinRoutes.REPORTS)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 0.dp)
+                        )
+                    }
+                },
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
@@ -283,6 +310,7 @@ fun VexFinApp(
                     ) {
                         MetallicBottomBar(
                             currentRoute = currentRoute,
+                            manualBackupPending = backupControlState.manualBackupPending,
                             onSelect = ::navigateToModule
                         )
                     }
@@ -312,6 +340,7 @@ fun VexFinApp(
                     ) {
                         MetallicSideRail(
                             currentRoute = currentRoute,
+                            manualBackupPending = backupControlState.manualBackupPending,
                             onSelect = ::navigateToModule
                         )
                     }
@@ -327,76 +356,84 @@ fun VexFinApp(
                             val toIdx = navRouteOrder(targetState.destination.route)
                             when {
                                 fromIdx == -1 && toIdx >= 0 -> {
-                                    fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                                    fadeIn(tween(280, easing = FastOutSlowInEasing)) +
                                         slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Up,
+                                            AnimatedContentTransitionScope.SlideDirection.Left,
                                             tween(300, easing = FastOutSlowInEasing)
-                                        ) { it / 14 } +
-                                        scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.97f)
+                                        ) { it / 3 }
                                 }
                                 toIdx == -1 -> {
-                                    fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                                    fadeIn(tween(280, easing = FastOutSlowInEasing)) +
                                         slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Down,
+                                            AnimatedContentTransitionScope.SlideDirection.Right,
                                             tween(300, easing = FastOutSlowInEasing)
-                                        ) { it / 14 } +
-                                        scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.97f)
+                                        ) { it / 3 }
                                 }
                                 toIdx > fromIdx -> {
                                     fadeIn(tween(240, easing = FastOutSlowInEasing)) +
                                         slideIntoContainer(
                                             AnimatedContentTransitionScope.SlideDirection.Left,
                                             tween(280, easing = FastOutSlowInEasing)
-                                        ) { it / 9 }
+                                        ) { it / 3 }
                                 }
                                 toIdx < fromIdx -> {
                                     fadeIn(tween(240, easing = FastOutSlowInEasing)) +
                                         slideIntoContainer(
                                             AnimatedContentTransitionScope.SlideDirection.Right,
                                             tween(280, easing = FastOutSlowInEasing)
-                                        ) { it / 9 }
+                                        ) { it / 3 }
                                 }
-                                else -> fadeIn(tween(220))
+                                else -> fadeIn(tween(200))
                             }
                         },
                         exitTransition = {
                             val fromIdx = navRouteOrder(initialState.destination.route)
                             val toIdx = navRouteOrder(targetState.destination.route)
                             when {
-                                fromIdx == -1 || toIdx == -1 -> {
+                                fromIdx == -1 && toIdx >= 0 -> {
                                     fadeOut(tween(200, easing = FastOutSlowInEasing)) +
-                                        scaleOut(tween(240, easing = FastOutSlowInEasing), targetScale = 0.97f)
+                                        slideOutOfContainer(
+                                            AnimatedContentTransitionScope.SlideDirection.Left,
+                                            tween(260, easing = FastOutSlowInEasing)
+                                        ) { it / 4 }
+                                }
+                                toIdx == -1 -> {
+                                    fadeOut(tween(200, easing = FastOutSlowInEasing)) +
+                                        slideOutOfContainer(
+                                            AnimatedContentTransitionScope.SlideDirection.Right,
+                                            tween(260, easing = FastOutSlowInEasing)
+                                        ) { it / 4 }
                                 }
                                 toIdx > fromIdx -> {
                                     fadeOut(tween(180, easing = FastOutSlowInEasing)) +
                                         slideOutOfContainer(
                                             AnimatedContentTransitionScope.SlideDirection.Left,
-                                            tween(240, easing = FastOutSlowInEasing)
-                                        ) { it / 12 }
+                                            tween(250, easing = FastOutSlowInEasing)
+                                        ) { it / 4 }
                                 }
                                 toIdx < fromIdx -> {
                                     fadeOut(tween(180, easing = FastOutSlowInEasing)) +
                                         slideOutOfContainer(
                                             AnimatedContentTransitionScope.SlideDirection.Right,
-                                            tween(240, easing = FastOutSlowInEasing)
-                                        ) { it / 12 }
+                                            tween(250, easing = FastOutSlowInEasing)
+                                        ) { it / 4 }
                                 }
-                                else -> fadeOut(tween(180))
+                                else -> fadeOut(tween(160))
                             }
                         },
                         popEnterTransition = {
-                            fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                            fadeIn(tween(240, easing = FastOutSlowInEasing)) +
                                 slideIntoContainer(
                                     AnimatedContentTransitionScope.SlideDirection.Right,
-                                    tween(260, easing = FastOutSlowInEasing)
-                                ) { it / 10 }
+                                    tween(280, easing = FastOutSlowInEasing)
+                                ) { it / 3 }
                         },
                         popExitTransition = {
                             fadeOut(tween(180, easing = FastOutSlowInEasing)) +
                                 slideOutOfContainer(
                                     AnimatedContentTransitionScope.SlideDirection.Right,
-                                    tween(220, easing = FastOutSlowInEasing)
-                                ) { it / 12 }
+                                    tween(240, easing = FastOutSlowInEasing)
+                                ) { it / 4 }
                         }
                     ) {
                         composable(VexFinRoutes.HEALTH_HOME) {
@@ -405,7 +442,9 @@ fun VexFinApp(
                                 onEnterDashboard = { navigateToModule(VexFinRoutes.DASHBOARD) },
                                 onShiftMonth = viewModel::shiftReferenceMonth,
                                 onLoadDemo = viewModel::loadDemoData,
-                                onClearDemo = viewModel::clearDemoData
+                                onClearDemo = viewModel::clearDemoData,
+                                showOwnBackground = false,
+                                applyStatusBarsPadding = !backupControlState.manualBackupPending
                             )
                         }
                         composable(VexFinRoutes.DASHBOARD) {
@@ -420,7 +459,8 @@ fun VexFinApp(
                                 onClearDemo = viewModel::clearDemoData,
                                 onNavigateToVehicles = { navigateToModule(VexFinRoutes.VEHICLES) },
                                 onShiftMonth = viewModel::shiftReferenceMonth,
-                                onSelectMonthYear = viewModel::selectMonthYear
+                                onSelectMonthYear = viewModel::selectMonthYear,
+                                applyStatusBarsPadding = !backupControlState.manualBackupPending
                             )
                         }
                         composable(VexFinRoutes.TRANSACTIONS) {
@@ -437,7 +477,7 @@ fun VexFinApp(
                                 onOpenManageCategories = { catType -> manageCategoriesInitialType = catType },
                                 onShiftMonth = viewModel::shiftReferenceMonth,
                                 onSelectMonthYear = viewModel::selectMonthYear,
-                                modifier = Modifier.statusBarsPadding()
+                                modifier = if (backupControlState.manualBackupPending) Modifier else Modifier.statusBarsPadding()
                             )
                         }
                         composable(VexFinRoutes.ACCOUNTS) {
@@ -450,7 +490,7 @@ fun VexFinApp(
                                 onSelectMonthYear = viewModel::selectMonthYear,
                                 onCloseOrReconcilePeriod = viewModel::closeOrReconcilePeriod,
                                 onReopenPeriod = viewModel::reopenPeriod,
-                                modifier = Modifier.statusBarsPadding()
+                                modifier = if (backupControlState.manualBackupPending) Modifier else Modifier.statusBarsPadding()
                             )
                         }
                         composable(VexFinRoutes.VEHICLES) {
@@ -468,7 +508,7 @@ fun VexFinApp(
                                         viewModel.receiveReimbursement(reimb.id, rem, targetAcc)
                                     }
                                 },
-                                modifier = Modifier.statusBarsPadding()
+                                modifier = if (backupControlState.manualBackupPending) Modifier else Modifier.statusBarsPadding()
                             )
                         }
                         composable(VexFinRoutes.REPORTS) {
@@ -503,7 +543,11 @@ fun VexFinApp(
                                 onConfirmBackupRestore = viewModel::confirmVexFinBackupRestore,
                                 onCancelBackupRestorePreview = viewModel::cancelVexFinBackupRestorePreview,
                                 onDismissBackupStatus = viewModel::dismissVexFinBackupStatus,
-                                modifier = Modifier.statusBarsPadding()
+                                backupControlState = backupControlState,
+                                onTriggerAutoBackupNow = viewModel::triggerAutoBackupNow,
+                                onRestoreAutoCopy = viewModel::restoreFromInternalAutoBackupCopy,
+                                openBackupTabSignal = openBackupTabSignal,
+                                modifier = if (backupControlState.manualBackupPending) Modifier else Modifier.statusBarsPadding()
                             )
                         }
                     }
@@ -717,6 +761,7 @@ fun VexFinApp(
 @Composable
 private fun MetallicBottomBar(
     currentRoute: String,
+    manualBackupPending: Boolean,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
@@ -985,18 +1030,29 @@ private fun MetallicBottomBar(
                             .testTag("nav_${item.route}")
                     ) {
                         Spacer(modifier = Modifier.height(3.dp))
-                        Icon(
-                            imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
-                            tint = tabTint,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                    translationY = liftPxOffset.dp.toPx()
-                                }
-                        )
+                        Box {
+                            Icon(
+                                imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label,
+                                tint = tabTint,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                        translationY = liftPxOffset.dp.toPx()
+                                    }
+                            )
+                            if (manualBackupPending && item.route == VexFinRoutes.REPORTS) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .background(colors.warningAmber, asymmetricChamferShape(4.dp))
+                                        .testTag("nav_adx_backup_pending_dot")
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(3.dp))
                         EngravedLabel(
                             text = item.label,
@@ -1020,6 +1076,7 @@ private fun MetallicBottomBar(
 @Composable
 private fun MetallicSideRail(
     currentRoute: String,
+    manualBackupPending: Boolean,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
@@ -1159,12 +1216,23 @@ private fun MetallicSideRail(
                             .padding(vertical = 6.dp, horizontal = 4.dp)
                             .testTag("rail_${item.route}")
                     ) {
-                        Icon(
-                            imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
-                            tint = tabTint,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box {
+                            Icon(
+                                imageVector = if (selected || proximity > 0.55f) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label,
+                                tint = tabTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (manualBackupPending && item.route == VexFinRoutes.REPORTS) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .background(colors.warningAmber, asymmetricChamferShape(4.dp))
+                                        .testTag("rail_adx_backup_pending_dot")
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         EngravedLabel(
                             text = item.label,

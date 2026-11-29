@@ -466,12 +466,12 @@ class AdxReceiverEngine(
             confirmations.add(confirmation)
         }
 
-        // Persist validated attachments linked strictly to recognized syncUuids (never turned into expenses!)
+        // Persist validated attachments linked strictly to recognized & accepted syncUuids (never rejected entities or dangling orphans!)
         var attachmentsImported = 0
+        val attachmentsToPersist = mutableListOf<AdxAttachmentEntity>()
         for (att in pkg.attachments) {
-            val relatedRecognized = existingMappings.containsKey(att.relatedSyncUuid) ||
-                incomingByUuid.containsKey(att.relatedSyncUuid)
-            if (!relatedRecognized) continue
+            val relatedAccepted = existingMappings.containsKey(att.relatedSyncUuid)
+            if (!relatedAccepted) continue
             if (!dryRun && attachmentsPrivateDir != null) {
                 val blob = pkg.attachmentBlobs[att.attachmentId] ?: continue
                 val entityDir = File(attachmentsPrivateDir, att.relatedSyncUuid)
@@ -484,7 +484,7 @@ class AdxReceiverEngine(
                     fos.write(blob)
                     fos.flush()
                 }
-                adxReceiverDao.upsertAttachment(
+                attachmentsToPersist.add(
                     AdxAttachmentEntity(
                         attachmentId = att.attachmentId,
                         relatedSyncUuid = att.relatedSyncUuid,
@@ -583,6 +583,9 @@ class AdxReceiverEngine(
                         processedAtMillis = now
                     )
                 )
+                attachmentsToPersist.forEach { attachmentEntity ->
+                    adxReceiverDao.upsertAttachment(attachmentEntity)
+                }
                 adxReceiverDao.upsertReceipt(
                     AdxReceiptHistoryEntity(
                         receiptId = receipt.receiptId,

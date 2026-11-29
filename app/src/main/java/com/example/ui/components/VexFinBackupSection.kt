@@ -51,8 +51,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.domain.backup.AutoBackupCopyMetadata
 import com.example.domain.backup.DatabaseOccupancyCounts
 import com.example.domain.backup.VexFinBackupContract
+import com.example.domain.backup.VexFinBackupControlState
 import com.example.domain.backup.VexFinBackupTableCounts
 import com.example.ui.backup.VexFinBackupOperationKind
 import com.example.ui.backup.VexFinBackupPreviewInfo
@@ -188,6 +190,9 @@ fun VexFinBackupSection(
     onConfirmRestore: (Boolean) -> Unit,
     onCancelRestorePreview: () -> Unit,
     onDismissStatus: () -> Unit,
+    backupControlState: VexFinBackupControlState = VexFinBackupControlState(),
+    onTriggerAutoBackupNow: () -> Unit = {},
+    onRestoreAutoCopy: (AutoBackupCopyMetadata) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -235,16 +240,20 @@ fun VexFinBackupSection(
 
     val controlsEnabled = !uiState.isBusy && uiState !is VexFinBackupUiState.AwaitingConfirmation
 
-    MetallicSteelCard(
-        accent = SteelAccent.EMERALD,
-        contentPadding = PaddingValues(18.dp),
-        modifier = modifier.testTag("vexfin_backup_restore_card")
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        MetallicSteelCard(
+            accent = SteelAccent.EMERALD,
+            contentPadding = PaddingValues(18.dp),
+            modifier = Modifier.testTag("vexfin_backup_restore_card")
+        ) {
         // Section Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Backup,
@@ -304,6 +313,45 @@ fun VexFinBackupSection(
         }
 
         Spacer(modifier = Modifier.height(14.dp))
+
+        // Immediate above-the-fold persistent alert whenever data changed after last manual ".vexfin" export
+        if (backupControlState.manualBackupPending) {
+            DebossedWellBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vexfin_backup_pending_inline_notice"),
+                cornerRadius = 12.dp,
+                accent = SteelAccent.AMBER,
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Backup manual pendente",
+                            tint = colors.warningAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        EngravedLabel(
+                            text = "BACKUP MANUAL PENDENTE • REV. #${backupControlState.currentRevision}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.warningAmber,
+                            maxLines = 2
+                        )
+                    }
+                    EngravedLabel(
+                        text = PENDING_MANUAL_BACKUP_MESSAGE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        maxLines = 4
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
 
         // Primary Actions: Export (Positive Green) & Restore (Neutral/Telemetry)
         MetallicButton(
@@ -422,6 +470,15 @@ fun VexFinBackupSection(
             is VexFinBackupUiState.Idle,
             is VexFinBackupUiState.AwaitingConfirmation -> Unit
         }
+        }
+
+        // Phase 6: Visual Backup Intelligence, Independent Auto/Manual Controls, Audit Reports & History
+        VexFinBackupControlDashboard(
+            controlState = backupControlState,
+            controlsEnabled = controlsEnabled,
+            onTriggerAutoBackupNow = onTriggerAutoBackupNow,
+            onRestoreAutoCopy = onRestoreAutoCopy
+        )
     }
 
     // Preview & Confirmation Modal (strictly blocks accidental tap-outside / back dismissal)

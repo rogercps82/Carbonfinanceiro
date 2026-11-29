@@ -187,6 +187,29 @@ internal fun buildTopLeftHighlightPath(
 }
 
 /**
+ * Builds the bottom-right directional catch-light path along the bottom horizontal edge,
+ * bottom-right 45° chamfer, and right vertical edge — catching top-left light on inner milled lips.
+ */
+internal fun buildBottomRightCatchLightPath(
+    width: Float,
+    height: Float,
+    chamferPx: Float,
+    insetPx: Float
+): Path {
+    val left = insetPx
+    val top = insetPx
+    val right = width - insetPx
+    val bottom = height - insetPx
+    val c = (chamferPx - insetPx * 0.41421356f).coerceAtLeast(1f)
+    return Path().apply {
+        moveTo(left + c, bottom)
+        lineTo(right - c, bottom)
+        lineTo(right, bottom - c)
+        lineTo(right, top + c)
+    }
+}
+
+/**
  * Draws a prominent, unmistakable 3D ALTO-RELEVO CNC-machined titanium corner screw with:
  * - Bottom-right cast drop shadow so BOTH top and bottom screws pop clearly off the steel card
  * - Dark machined seat collar for crisp contrast against brighter upper steel gradients
@@ -454,7 +477,7 @@ fun Carbon3DPreviewBackdrop(
  * without relying on [android.graphics.BlurMaskFilter].
  */
 internal inline fun DrawScope.drawSmokyLayeredShadow(
-    steps: Int = 9,
+    steps: Int = 10,
     peakLayerAlpha: Float,
     shadowColor: Color = Color(0xFF020306),
     pathAtStep: (t: Float) -> Path
@@ -462,7 +485,7 @@ internal inline fun DrawScope.drawSmokyLayeredShadow(
     val count = steps.coerceAtLeast(2)
     for (i in (count - 1) downTo 0) {
         val t = i.toFloat() / (count - 1).toFloat() // 1.0 = outermost smoke, 0.0 = inner core
-        val gaussianWeight = kotlin.math.exp(-2.65 * t * t).toFloat()
+        val gaussianWeight = kotlin.math.exp(-2.85 * t * t).toFloat()
         val alpha = (peakLayerAlpha * gaussianWeight).coerceIn(0f, 1f)
         if (alpha > 0.004f) {
             drawPath(
@@ -490,11 +513,11 @@ internal fun DrawScope.drawCenteredChamferExtrusionAndShadow(
     ambientAlpha: Float,
     contactAlpha: Float
 ) {
-    // 1. Multi-ring Gaussian smoky shadow plume drifting outward down & right
-    val maxSpreadPx = (shadowDepthPx * 1.15f).coerceIn(3.0.dp.toPx(), 7.0.dp.toPx())
-    val peakLayerAlpha = (ambientAlpha * 0.28f).coerceIn(0.03f, 0.22f)
+    // 1. Multi-ring Gaussian smoky shadow plume drifting outward down & right with zero clipping
+    val maxSpreadPx = (shadowDepthPx * 0.92f).coerceIn(2.6.dp.toPx(), 5.6.dp.toPx())
+    val peakLayerAlpha = (ambientAlpha * 0.27f).coerceIn(0.03f, 0.21f)
     drawSmokyLayeredShadow(
-        steps = 9,
+        steps = 10,
         peakLayerAlpha = peakLayerAlpha
     ) { t ->
         val spreadCurve = t * 0.65f + t * t * 0.35f
@@ -603,12 +626,12 @@ fun BrushedSteelCard3D(
         label = "card3d_press_y"
     )
 
-    // Reserve clean room on right + bottom so the physical 3D steel edge & bold drop shadow
-    // cast visibly onto the light/dark gray carbon weave without ever getting clipped
+    // Reserve clean room on right + bottom so the physical 3D steel edge & extended drop shadow
+    // cast visibly onto the brushed graphite steel backdrop without ever getting clipped
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(end = 8.dp, bottom = 13.dp)
+            .padding(start = 2.dp, end = 14.dp, bottom = 22.dp)
             .drawBehind {
                 drawCenteredChamferExtrusionAndShadow(
                     width = size.width,
@@ -616,12 +639,12 @@ fun BrushedSteelCard3D(
                     chamferPx = clampedChamfer.toPx(),
                     skirtOffsetXPx = skirtXDp.toPx(),
                     skirtHeightPx = skirtYDp.toPx(),
-                    skirtColorLeftRight = Color(0xFF0D1118),
-                    skirtColorCenter = Color(0xFF171D28),
-                    shadowOffsetXPx = if (activePressed) 1.4.dp.toPx() else 3.8.dp.toPx(),
-                    shadowDepthPx = if (activePressed) 2.2.dp.toPx() else 6.0.dp.toPx(),
-                    ambientAlpha = if (activePressed) 0.34f else 0.64f,
-                    contactAlpha = if (activePressed) 0.12f else 0.16f
+                    skirtColorLeftRight = Color(0xFF0A0E14),
+                    skirtColorCenter = Color(0xFF151B26),
+                    shadowOffsetXPx = if (activePressed) 1.6.dp.toPx() else 6.0.dp.toPx(),
+                    shadowDepthPx = if (activePressed) 2.6.dp.toPx() else 9.2.dp.toPx(),
+                    ambientAlpha = if (activePressed) 0.36f else 0.72f,
+                    contactAlpha = if (activePressed) 0.12f else 0.20f
                 )
             }
             .graphicsLayer {
@@ -650,10 +673,10 @@ fun BrushedSteelCard3D(
                 drawPath(
                     path = outerPath,
                     brush = Brush.linearGradient(
-                        0.00f to Color(0xFF343D4D),
-                        0.28f to Color(0xFF29303E),
-                        0.72f to Color(0xFF202632),
-                        1.00f to Color(0xFF191E28),
+                        0.00f to Color(0xFF384253),
+                        0.28f to Color(0xFF2B3342),
+                        0.72f to Color(0xFF212835),
+                        1.00f to Color(0xFF1B212C),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
                     )
@@ -666,10 +689,10 @@ fun BrushedSteelCard3D(
                 drawPath(
                     path = outerPath,
                     brush = Brush.linearGradient(
-                        0.00f to Color(0x22EDF4FF),
-                        0.28f to Color(0x08D8E3F2),
+                        0.00f to Color(0x26EFF6FF),
+                        0.28f to Color(0x0AD8E3F2),
                         0.58f to Color.Transparent,
-                        1.00f to Color(0x2E05070B),
+                        1.00f to Color(0x2605070B),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
                     )
@@ -679,19 +702,19 @@ fun BrushedSteelCard3D(
                 drawPath(
                     path = buildTopLeftHighlightPath(size.width, size.height, cPx, insetPx = 1.dp.toPx()),
                     brush = Brush.linearGradient(
-                        0.00f to Color(0x90EAF2FF),
-                        0.52f to Color(0x4ADAE6F7),
-                        1.00f to Color(0x14DCE7F7),
+                        0.00f to Color(0xA8F0F6FF),
+                        0.52f to Color(0x52DCE8F8),
+                        1.00f to Color(0x1ADCE7F7),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
                     ),
-                    style = Stroke(width = 1.2.dp.toPx(), join = StrokeJoin.Miter)
+                    style = Stroke(width = 1.3.dp.toPx(), join = StrokeJoin.Miter)
                 )
 
                 // LAYER 5: Subtle bottom physical edge shadow inside the rim
                 drawPath(
                     path = buildBottomEdgePath(size.width, size.height, cPx, insetPx = 1.dp.toPx()),
-                    color = Color(0x7807090E),
+                    color = Color(0x7A07090E),
                     style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Miter)
                 )
 
@@ -699,10 +722,10 @@ fun BrushedSteelCard3D(
                 drawPath(
                     path = rimPath,
                     brush = Brush.linearGradient(
-                        0.00f to Color(0xFF7D8DA6),
-                        0.38f to Color(0xFF424D61),
-                        0.78f to Color(0xFF232A36),
-                        1.00f to Color(0xFF131820),
+                        0.00f to Color(0xFF8B9BB5),
+                        0.38f to Color(0xFF49566B),
+                        0.78f to Color(0xFF272F3D),
+                        1.00f to Color(0xFF161C26),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
                     ),
@@ -769,85 +792,97 @@ fun RecessedWell3D(
                 // LAYER 1: Deep milled obsidian-graphite floor (strong tonal contrast vs raised card)
                 drawPath(
                     path = outerPath,
-                    brush = Brush.verticalGradient(
-                        0.00f to Color(0xFF090C11),
-                        0.42f to Color(0xFF0E121A),
+                    brush = Brush.linearGradient(
+                        0.00f to Color(0xFF080B10),
+                        0.42f to Color(0xFF0D1119),
                         0.82f to Color(0xFF121823),
-                        1.00f to Color(0xFF161D2A)
+                        1.00f to Color(0xFF171E2C),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
                     )
                 )
 
                 // Subtle fine grain on deep recessed floor so it remains genuinely metallic
-                drawPath(path = outerPath, brush = brushedShader, alpha = 0.20f)
+                drawPath(path = outerPath, brush = brushedShader, alpha = 0.22f)
 
-                // LAYER 2: Deep overhanging top cast shadow (creates immediate 3–4mm carved depth!)
+                // LAYER 2: Deep overhanging top cast shadow aligned with top-left studio key light
                 drawPath(
                     path = outerPath,
                     brush = Brush.verticalGradient(
-                        0.00f to Color(0xEB030407),
-                        0.28f to Color(0x8A04060A),
-                        0.62f to Color(0x2E06080D),
+                        0.00f to Color(0xF2020306),
+                        0.30f to Color(0x9404060A),
+                        0.66f to Color(0x2E06080D),
                         1.00f to Color.Transparent,
                         startY = 0f,
-                        endY = 18.dp.toPx().coerceAtMost(size.height * 0.62f)
+                        endY = 16.dp.toPx().coerceAtMost(size.height * 0.60f)
                     )
                 )
 
-                // LAYER 3: Symmetrical deep left & right inner wall cast shadows (zero tilt!)
-                val sideShadowW = 11.dp.toPx().coerceAtMost(size.width * 0.20f)
+                // LAYER 3: Directional inner wall cast shadows (deeper on left under top-left light, subtle ambient on right)
+                val leftShadowW = 12.dp.toPx().coerceAtMost(size.width * 0.22f)
+                val rightShadowW = 6.dp.toPx().coerceAtMost(size.width * 0.12f)
                 drawPath(
                     path = outerPath,
                     brush = Brush.horizontalGradient(
-                        0.00f to Color(0x96030407),
-                        0.45f to Color(0x3605070B),
+                        0.00f to Color(0xB8030407),
+                        0.46f to Color(0x4005070B),
                         1.00f to Color.Transparent,
                         startX = 0f,
-                        endX = sideShadowW
+                        endX = leftShadowW
                     )
                 )
                 drawPath(
                     path = outerPath,
                     brush = Brush.horizontalGradient(
                         0.00f to Color.Transparent,
-                        0.55f to Color(0x3605070B),
-                        1.00f to Color(0x96030407),
-                        startX = size.width - sideShadowW,
+                        1.00f to Color(0x32030407),
+                        startX = size.width - rightShadowW,
                         endX = size.width
                     )
                 )
 
-                // LAYER 4: Crisp dark top physical step-down ledge
+                // LAYER 4: Crisp dark top-left physical step-down ledge
                 drawPath(
-                    path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.2.dp.toPx()),
-                    color = Color(0xE8020305),
-                    style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Miter)
+                    path = buildTopLeftHighlightPath(size.width, size.height, cPx, insetPx = 1.1.dp.toPx()),
+                    color = Color(0xEC020305),
+                    style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Miter)
                 )
 
-                // LAYER 5: Soft bounce light right above the illuminated lower cavity wall
+                // LAYER 5: Soft bounce light inside the illuminated lower-right cavity wall
                 drawPath(
                     path = outerPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0x1AC8D6EC)),
-                        startY = (size.height - 9.dp.toPx()).coerceAtLeast(0f),
-                        endY = size.height
+                    brush = Brush.linearGradient(
+                        0.00f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1.00f to Color(0x1ECBD9F0),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
                     )
                 )
 
-                // LAYER 6: Sharp illuminated bottom metallic catch-light lip (overhead light cue!)
+                // LAYER 6: Sharp illuminated bottom-right metallic catch-light lip (top-left light cue)
                 drawPath(
-                    path = buildBottomEdgePath(size.width, size.height, cPx, insetPx = 0.85.dp.toPx()),
-                    color = Color(0xCC7B8CA8),
-                    style = Stroke(width = 1.35.dp.toPx(), join = StrokeJoin.Miter)
+                    path = buildBottomRightCatchLightPath(size.width, size.height, cPx, insetPx = 0.85.dp.toPx()),
+                    brush = Brush.linearGradient(
+                        0.00f to Color(0x4A7587A3),
+                        0.55f to Color(0x988294B2),
+                        1.00f to Color(0xD48FA2C2),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    style = Stroke(width = 1.3.dp.toPx(), join = StrokeJoin.Miter)
                 )
 
-                // LAYER 7: Sleek 1.dp inverted milled perimeter seam (dark top -> illuminated bottom)
+                // LAYER 7: Sleek 1.05.dp inverted milled perimeter seam (dark top-left -> illuminated bottom-right)
                 drawPath(
                     path = rimPath,
-                    brush = Brush.verticalGradient(
-                        0.00f to Color(0xF0030407),
-                        0.36f to Color(0xFF141A24),
-                        0.76f to Color(0xFF3E4A5E),
-                        1.00f to Color(0xFF6B7C96)
+                    brush = Brush.linearGradient(
+                        0.00f to Color(0xF2030407),
+                        0.38f to Color(0xFF151C27),
+                        0.76f to Color(0xFF435066),
+                        1.00f to Color(0xFF6E809C),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
                     ),
                     style = Stroke(width = 1.05.dp.toPx(), join = StrokeJoin.Miter)
                 )
@@ -1161,7 +1196,7 @@ fun BrushedSteelButton3D(
                     // LAYER 6: Centered icon & bold label
                     drawContent()
                 }
-                .padding(horizontal = 14.dp, vertical = 11.dp)
+                .padding(horizontal = 12.dp, vertical = 11.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1174,7 +1209,7 @@ fun BrushedSteelButton3D(
                         tint = palette.contentColor,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
                 Button3DCrispLabel(
                     text = text,

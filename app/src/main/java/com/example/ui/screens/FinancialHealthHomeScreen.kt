@@ -52,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -69,11 +68,11 @@ import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.EngravedText
-import com.example.ui.components.FinancialHealthBackgroundArt
 import com.example.ui.components.FinancialTone
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
+import com.example.ui.components.NaturalSteelPlateBackground
 import com.example.ui.components.SteelAccent
 import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
@@ -96,7 +95,9 @@ fun FinancialHealthHomeScreen(
     onShiftMonth: (Int) -> Unit,
     onLoadDemo: () -> Unit,
     onClearDemo: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOwnBackground: Boolean = true,
+    applyStatusBarsPadding: Boolean = true
 ) {
     val colors = LocalVexFinColors.current
     val analysis = state.healthAnalysis
@@ -133,25 +134,26 @@ fun FinancialHealthHomeScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Integrated, frameless financial-tech background artwork dissolving smoothly downward
-        FinancialHealthBackgroundArt()
+        if (showOwnBackground) {
+            NaturalSteelPlateBackground()
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
                 .navigationBarsPadding()
                 .widthIn(max = 760.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 18.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .testTag("financial_health_home"),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Upper atmospheric opening zone over the luminous green fintech background
+            // Upper executive header sitting directly on the natural brushed steel plate
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp)
+                    .padding(top = 6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -356,7 +358,7 @@ fun FinancialHealthHomeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textPrimary,
                             maxLines = 3,
-                            textAlign = TextAlign.Justify,
+                            textAlign = TextAlign.Start,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -437,7 +439,7 @@ fun FinancialHealthHomeScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textPrimary,
                                         maxLines = 3,
-                                        textAlign = TextAlign.Justify,
+                                        textAlign = TextAlign.Start,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }

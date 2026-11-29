@@ -8,6 +8,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +55,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TransactionEntity
+import com.example.domain.backup.AutoBackupCopyMetadata
+import com.example.domain.backup.VexFinBackupControlState
 import com.example.domain.export.CsvExportDataset
 import com.example.domain.export.ExportArtifact
 import com.example.domain.export.ExportFormat
@@ -176,6 +182,10 @@ fun ReportsAdxScreen(
     onConfirmBackupRestore: (Boolean) -> Unit = {},
     onCancelBackupRestorePreview: () -> Unit = {},
     onDismissBackupStatus: () -> Unit = {},
+    backupControlState: VexFinBackupControlState = VexFinBackupControlState(),
+    onTriggerAutoBackupNow: () -> Unit = {},
+    onRestoreAutoCopy: (AutoBackupCopyMetadata) -> Unit = {},
+    openBackupTabSignal: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
@@ -184,7 +194,15 @@ fun ReportsAdxScreen(
     val report = state.advancedReport
     val filter = state.reportFilter
 
-    var selectedTab by remember { mutableStateOf(ReportTab.DRE_CATEGORIES) }
+    var selectedTab by rememberSaveable { mutableStateOf(ReportTab.DRE_CATEGORIES) }
+    val tabsScrollState = rememberScrollState()
+
+    LaunchedEffect(openBackupTabSignal) {
+        if (openBackupTabSignal > 0) {
+            selectedTab = ReportTab.BACKUP_RESTORE
+            tabsScrollState.animateScrollTo(tabsScrollState.maxValue)
+        }
+    }
     var showDateRangeDialog by remember { mutableStateOf(false) }
     var showMonthYearPicker by remember { mutableStateOf(false) }
     var showAdvancedFilters by remember { mutableStateOf(false) }
@@ -374,7 +392,7 @@ fun ReportsAdxScreen(
                 .widthIn(max = 760.dp)
                 .testTag("reports_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Header
             item {
@@ -399,77 +417,90 @@ fun ReportsAdxScreen(
                     accent = SteelAccent.CYAN,
                     contentPadding = PaddingValues(14.dp)
                 ) {
-                    // Row 1: Period Navigation + Custom Date Picker + Advanced Filters trigger
-                    Row(
+                    // Row 1: Full-width Period Navigation Well (eliminates crowding on 360dp screens)
+                    DebossedWellBox(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        cornerRadius = 12.dp,
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                     ) {
-                        DebossedWellBox(
-                            cornerRadius = 12.dp,
-                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { onShiftPeriod(-1) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("report_prev_period_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                        contentDescription = "Período anterior",
-                                        tint = colors.steelHighlight
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(asymmetricChamferShape(6.dp))
-                                        .clickable { showMonthYearPicker = true }
-                                        .padding(horizontal = 6.dp, vertical = 10.dp)
-                                        .testTag("report_month_year_picker_btn")
-                                ) {
-                                    EngravedText(
-                                        text = activePeriodLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        tone = FinancialTone.TELEMETRY,
-                                        autoSize = true
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onShiftPeriod(1) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("report_next_period_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "Próximo período",
-                                        tint = colors.steelHighlight
-                                    )
-                                }
+                            IconButton(
+                                onClick = { onShiftPeriod(-1) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("report_prev_period_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Período anterior",
+                                    tint = colors.steelHighlight
+                                )
                             }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MetallicFilterChip(
-                                label = "Datas",
-                                selected = filter.period.type == PeriodFilterType.CUSTOM,
-                                accentColor = colors.telemetryCyan,
-                                onClick = { showDateRangeDialog = true },
-                                modifier = Modifier.testTag("report_custom_dates_chip")
-                            )
-                            MetallicFilterChip(
-                                label = if (extraFilterCount > 0) "Filtros ($extraFilterCount)" else "Filtros",
-                                selected = extraFilterCount > 0,
-                                accentColor = colors.warningAmber,
-                                onClick = { showAdvancedFilters = true },
-                                modifier = Modifier.testTag("report_advanced_filters_chip")
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(asymmetricChamferShape(6.dp))
+                                    .clickable { showMonthYearPicker = true }
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .testTag("report_month_year_picker_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EngravedText(
+                                    text = activePeriodLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    tone = FinancialTone.TELEMETRY,
+                                    textAlign = TextAlign.Center,
+                                    autoSize = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            IconButton(
+                                onClick = { onShiftPeriod(1) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("report_next_period_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Próximo período",
+                                    tint = colors.steelHighlight
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Row 1B: Balanced Custom Date Picker + Advanced Filters triggers
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetallicFilterChip(
+                            label = "Datas",
+                            selected = filter.period.type == PeriodFilterType.CUSTOM,
+                            accentColor = colors.telemetryCyan,
+                            onClick = { showDateRangeDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("report_custom_dates_chip")
+                        )
+                        MetallicFilterChip(
+                            label = if (extraFilterCount > 0) "Filtros ($extraFilterCount)" else "Filtros",
+                            selected = extraFilterCount > 0,
+                            accentColor = colors.warningAmber,
+                            onClick = { showAdvancedFilters = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("report_advanced_filters_chip")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // Row 2: Period Presets + Regime Toggle (Efetivado / Previsto)
                     Row(
@@ -571,7 +602,7 @@ fun ReportsAdxScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MetallicButton(
@@ -581,7 +612,7 @@ fun ReportsAdxScreen(
                             enabled = !isExporting,
                             onClick = { exportDialogInitialFormat = ExportFormat.PDF },
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.85f)
                                 .testTag("report_export_pdf_btn")
                         )
                         MetallicButton(
@@ -591,7 +622,7 @@ fun ReportsAdxScreen(
                             enabled = !isExporting,
                             onClick = { exportDialogInitialFormat = ExportFormat.CSV },
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.85f)
                                 .testTag("report_export_csv_btn")
                         )
                         MetallicButton(
@@ -608,7 +639,7 @@ fun ReportsAdxScreen(
                                 }
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.3f)
                                 .testTag("report_share_btn")
                         )
                     }
@@ -629,15 +660,21 @@ fun ReportsAdxScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScroll(tabsScrollState)
                         .testTag("reports_tabs_row"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ReportTab.entries.forEach { tab ->
+                        val isBackupPendingTab = tab == ReportTab.BACKUP_RESTORE && backupControlState.manualBackupPending
+                        val chipAccent = if (isBackupPendingTab) {
+                            colors.warningAmber
+                        } else {
+                            colors.telemetryCyan
+                        }
                         MetallicFilterChip(
-                            label = tab.label,
+                            label = if (isBackupPendingTab) "${tab.label} • Pendente" else tab.label,
                             selected = selectedTab == tab,
-                            accentColor = colors.telemetryCyan,
+                            accentColor = chipAccent,
                             onClick = { selectedTab = tab },
                             modifier = Modifier.testTag("report_tab_${tab.name.lowercase()}")
                         )
@@ -645,188 +682,184 @@ fun ReportsAdxScreen(
                 }
             }
 
-            // Tab Content
-            when (selectedTab) {
-                ReportTab.DRE_CATEGORIES -> {
-                    item(key = "dre_card") {
-                        DreReportCard(
-                            dre = report.dre,
-                            periodSummaryLabel = activePeriodLabel
-                        )
-                    }
-
-                    // Receitas por Categoria (reuses CategoryExpenseHorizontalBarChart!)
-                    item(key = "income_categories_card") {
-                        MetallicSteelCard(
-                            accent = SteelAccent.EMERALD,
-                            contentPadding = PaddingValues(18.dp),
-                            modifier = Modifier.testTag("report_income_categories_card")
-                        ) {
-                            SectionPlateHeader(
-                                title = "Receitas por Categoria (${filter.regime.labelPt})",
-                                subtitle = "Toque em uma barra para ver os recebimentos detalhados",
-                                icon = Icons.AutoMirrored.Filled.TrendingUp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            CategoryExpenseHorizontalBarChart(
-                                items = report.incomeByCategory,
-                                periodKey = "INC:${filter.regime.name}:$activePeriodLabel:$extraFilterCount",
-                                valueTone = FinancialTone.POSITIVE,
-                                emptyMessage = "Nenhuma receita registrada no período/regime selecionado.",
-                                hintText = "Toque em qualquer barra para abrir as receitas detalhadas da categoria.",
-                                onBarClick = { item ->
-                                    drillDownSelection = CategoryDrillDownSelection(item, TransactionType.INCOME)
-                                }
-                            )
-                        }
-                    }
-
-                    // Despesas por Categoria (reuses CategoryExpenseHorizontalBarChart without duplicate Donut!)
-                    item(key = "expense_categories_card") {
-                        MetallicSteelCard(
-                            accent = SteelAccent.CRIMSON,
-                            contentPadding = PaddingValues(18.dp),
-                            modifier = Modifier.testTag("report_expense_categories_card")
-                        ) {
-                            SectionPlateHeader(
-                                title = "Despesas por Categoria (${filter.regime.labelPt})",
-                                subtitle = "Toque em uma barra para ver os lançamentos filtrados",
-                                icon = Icons.AutoMirrored.Filled.TrendingDown
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            CategoryExpenseHorizontalBarChart(
-                                items = report.expenseByCategory,
-                                periodKey = "EXP:${filter.regime.name}:$activePeriodLabel:$extraFilterCount",
-                                valueTone = FinancialTone.NEGATIVE,
-                                emptyMessage = "Nenhuma despesa registrada no período/regime selecionado.",
-                                hintText = "Toque em qualquer barra para abrir as despesas detalhadas da categoria.",
-                                onBarClick = { item ->
-                                    drillDownSelection = CategoryDrillDownSelection(item, TransactionType.EXPENSE)
-                                }
-                            )
-                        }
-                    }
-                }
-
-                ReportTab.EVOLUTION_BALANCE -> {
-                    item(key = "evolution_section") {
-                        EvolutionComparisonSection(
-                            evolution = report.evolution,
-                            regime = filter.regime,
-                            onSelectWindow = { win -> onUpdateReportFilter { it.copy(evolutionWindow = win) } }
-                        )
-                    }
-                    item(key = "balance_evolution_section") {
-                        BalanceEvolutionSection(balance = report.balanceEvolution)
-                    }
-                }
-
-                ReportTab.ANNUAL_YEARLY -> {
-                    item(key = "annual_consolidated_section") {
-                        AnnualConsolidatedSection(
-                            annual = report.annualConsolidated,
-                            regime = filter.regime,
-                            onSelectMonth = onSelectMonthYear
-                        )
-                    }
-                    item(key = "year_comparison_section") {
-                        YearComparisonSection(
-                            comparison = report.yearComparison,
-                            onSelectYearA = { yA ->
-                                if (yA != report.yearComparison.yearB) {
-                                    onUpdateReportFilter { it.copy(compareYearA = yA) }
-                                }
-                            },
-                            onSelectYearB = { yB ->
-                                if (yB != report.yearComparison.yearA) {
-                                    onUpdateReportFilter { it.copy(compareYearB = yB) }
-                                }
-                            },
-                            onSelectSameMonth = { m -> onUpdateReportFilter { it.copy(compareMonthNumber = m) } },
-                            onToggleYtd = { ytd -> onUpdateReportFilter { it.copy(useYtdComparison = ytd) } }
-                        )
-                    }
-                }
-
-                ReportTab.PROJECTION -> {
-                    item(key = "projection_section") {
-                        ProjectedCashFlowSection(
-                            projection = report.projectedCashFlow,
-                            onSelectHorizon = { h -> onUpdateReportFilter { it.copy(projectionHorizon = h) } }
-                        )
-                    }
-                }
-
-                ReportTab.RECURRING_TOP -> {
-                    item(key = "recurring_section") {
-                        RecurringExpensesSection(
-                            report = report.recurringExpenses,
-                            regime = filter.regime,
-                            onTransactionClick = { tx -> inspectedTx = TxInspectSelection(tx) }
-                        )
-                    }
-                    item(key = "top_expenses_section") {
-                        TopExpensesSection(
-                            report = report.topExpenses,
-                            onSelectLimit = { lim -> onUpdateReportFilter { it.copy(topLimit = lim) } },
-                            onInspectItem = { item ->
-                                inspectedTx = TxInspectSelection(item.transaction, item.atypicalReason)
-                            }
-                        )
-                    }
-                }
-
-                ReportTab.VEHICLES_REIMB -> {
-                    item(key = "vehicle_reconciliation_section") {
-                        VehicleReconciliationSection(
-                            reconciliation = report.vehicleReconciliation,
-                            periodSummaryLabel = activePeriodLabel
-                        )
-                    }
-                    if (report.vehicleReconciliation.weeklyCycles.isNotEmpty()) {
-                        item(key = "report_weekly_cycles") {
-                            WeeklyReimbursementCyclesCard(
-                                cycles = report.vehicleReconciliation.weeklyCycles
-                            )
-                        }
-                    } else {
-                        item(key = "report_weekly_cycles_empty") {
-                            DebossedWellBox(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("report_weekly_cycles_empty"),
-                                cornerRadius = 14.dp,
-                                accent = SteelAccent.CYAN,
-                                contentPadding = PaddingValues(14.dp)
-                            ) {
-                                EngravedLabel(
-                                    text = "CICLOS SEMANAIS DE REEMBOLSO",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.telemetryCyan
+            // Phase 7: Directional Horizontal Slide Animated Tab Content (preserves scroll & ViewModel operations)
+            item(key = "report_tab_animated_content") {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val movingForward = targetState.ordinal >= initialState.ordinal
+                        val enterOffset: (Int) -> Int = { width -> if (movingForward) width / 3 else -width / 3 }
+                        val exitOffset: (Int) -> Int = { width -> if (movingForward) -width / 4 else width / 4 }
+                        (slideInHorizontally(
+                            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                            initialOffsetX = enterOffset
+                        ) + fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                targetOffsetX = exitOffset
+                            ) + fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)))
+                    },
+                    label = "reports_tab_horizontal_slide",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reports_tab_animated_container")
+                ) { activeTab ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        when (activeTab) {
+                            ReportTab.DRE_CATEGORIES -> {
+                                DreReportCard(
+                                    dre = report.dre,
+                                    periodSummaryLabel = activePeriodLabel
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                EngravedText(
-                                    text = "Sem ciclos semanais de reembolso no período selecionado ($activePeriodLabel).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    tone = FinancialTone.NEUTRAL
+
+                                // Receitas por Categoria (reuses CategoryExpenseHorizontalBarChart!)
+                                MetallicSteelCard(
+                                    accent = SteelAccent.EMERALD,
+                                    contentPadding = PaddingValues(18.dp),
+                                    modifier = Modifier.testTag("report_income_categories_card")
+                                ) {
+                                    SectionPlateHeader(
+                                        title = "Receitas por Categoria (${filter.regime.labelPt})",
+                                        subtitle = "Toque em uma barra para ver os recebimentos detalhados",
+                                        icon = Icons.AutoMirrored.Filled.TrendingUp
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    CategoryExpenseHorizontalBarChart(
+                                        items = report.incomeByCategory,
+                                        periodKey = "INC:${filter.regime.name}:$activePeriodLabel:$extraFilterCount",
+                                        valueTone = FinancialTone.POSITIVE,
+                                        emptyMessage = "Nenhuma receita registrada no período/regime selecionado.",
+                                        hintText = "Toque em qualquer barra para abrir as receitas detalhadas da categoria.",
+                                        onBarClick = { item ->
+                                            drillDownSelection = CategoryDrillDownSelection(item, TransactionType.INCOME)
+                                        }
+                                    )
+                                }
+
+                                // Despesas por Categoria (reuses CategoryExpenseHorizontalBarChart without duplicate Donut!)
+                                MetallicSteelCard(
+                                    accent = SteelAccent.CRIMSON,
+                                    contentPadding = PaddingValues(18.dp),
+                                    modifier = Modifier.testTag("report_expense_categories_card")
+                                ) {
+                                    SectionPlateHeader(
+                                        title = "Despesas por Categoria (${filter.regime.labelPt})",
+                                        subtitle = "Toque em uma barra para ver os lançamentos filtrados",
+                                        icon = Icons.AutoMirrored.Filled.TrendingDown
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    CategoryExpenseHorizontalBarChart(
+                                        items = report.expenseByCategory,
+                                        periodKey = "EXP:${filter.regime.name}:$activePeriodLabel:$extraFilterCount",
+                                        valueTone = FinancialTone.NEGATIVE,
+                                        emptyMessage = "Nenhuma despesa registrada no período/regime selecionado.",
+                                        hintText = "Toque em qualquer barra para abrir as despesas detalhadas da categoria.",
+                                        onBarClick = { item ->
+                                            drillDownSelection = CategoryDrillDownSelection(item, TransactionType.EXPENSE)
+                                        }
+                                    )
+                                }
+                            }
+
+                            ReportTab.EVOLUTION_BALANCE -> {
+                                EvolutionComparisonSection(
+                                    evolution = report.evolution,
+                                    regime = filter.regime,
+                                    onSelectWindow = { win -> onUpdateReportFilter { it.copy(evolutionWindow = win) } }
+                                )
+                                BalanceEvolutionSection(balance = report.balanceEvolution)
+                            }
+
+                            ReportTab.ANNUAL_YEARLY -> {
+                                AnnualConsolidatedSection(
+                                    annual = report.annualConsolidated,
+                                    regime = filter.regime,
+                                    onSelectMonth = onSelectMonthYear
+                                )
+                                YearComparisonSection(
+                                    comparison = report.yearComparison,
+                                    onSelectYearA = { yA ->
+                                        if (yA != report.yearComparison.yearB) {
+                                            onUpdateReportFilter { it.copy(compareYearA = yA) }
+                                        }
+                                    },
+                                    onSelectYearB = { yB ->
+                                        if (yB != report.yearComparison.yearA) {
+                                            onUpdateReportFilter { it.copy(compareYearB = yB) }
+                                        }
+                                    },
+                                    onSelectSameMonth = { m -> onUpdateReportFilter { it.copy(compareMonthNumber = m) } },
+                                    onToggleYtd = { ytd -> onUpdateReportFilter { it.copy(useYtdComparison = ytd) } }
                                 )
                             }
-                        }
-                    }
-                }
 
-                ReportTab.INDICATORS_ADX -> {
-                    item(key = "historical_indicators_section") {
-                        HistoricalIndicatorsSection(report = report.historicalIndicators)
-                    }
+                            ReportTab.PROJECTION -> {
+                                ProjectedCashFlowSection(
+                                    projection = report.projectedCashFlow,
+                                    onSelectHorizon = { h -> onUpdateReportFilter { it.copy(projectionHorizon = h) } }
+                                )
+                            }
 
-                    // ADX Integration Preparation Layer Card (preserved intact)
-                    item(key = "adx_card") {
-                        MetallicSteelCard(
-                            accent = SteelAccent.CYAN,
-                            contentPadding = PaddingValues(18.dp),
-                            modifier = Modifier.testTag("adx_readiness_card")
-                        ) {
+                            ReportTab.RECURRING_TOP -> {
+                                RecurringExpensesSection(
+                                    report = report.recurringExpenses,
+                                    regime = filter.regime,
+                                    onTransactionClick = { tx -> inspectedTx = TxInspectSelection(tx) }
+                                )
+                                TopExpensesSection(
+                                    report = report.topExpenses,
+                                    onSelectLimit = { lim -> onUpdateReportFilter { it.copy(topLimit = lim) } },
+                                    onInspectItem = { item ->
+                                        inspectedTx = TxInspectSelection(item.transaction, item.atypicalReason)
+                                    }
+                                )
+                            }
+
+                            ReportTab.VEHICLES_REIMB -> {
+                                VehicleReconciliationSection(
+                                    reconciliation = report.vehicleReconciliation,
+                                    periodSummaryLabel = activePeriodLabel
+                                )
+                                if (report.vehicleReconciliation.weeklyCycles.isNotEmpty()) {
+                                    WeeklyReimbursementCyclesCard(
+                                        cycles = report.vehicleReconciliation.weeklyCycles
+                                    )
+                                } else {
+                                    DebossedWellBox(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("report_weekly_cycles_empty"),
+                                        cornerRadius = 14.dp,
+                                        accent = SteelAccent.CYAN,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        EngravedLabel(
+                                            text = "CICLOS SEMANAIS DE REEMBOLSO",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.telemetryCyan
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        EngravedText(
+                                            text = "Sem ciclos semanais de reembolso no período selecionado ($activePeriodLabel).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            tone = FinancialTone.NEUTRAL
+                                        )
+                                    }
+                                }
+                            }
+
+                            ReportTab.INDICATORS_ADX -> {
+                                HistoricalIndicatorsSection(report = report.historicalIndicators)
+
+                                // ADX Integration Preparation Layer Card (preserved intact)
+                                MetallicSteelCard(
+                                    accent = SteelAccent.CYAN,
+                                    contentPadding = PaddingValues(18.dp),
+                                    modifier = Modifier.testTag("adx_readiness_card")
+                                ) {
                             SectionPlateHeader(
                                 title = "Receptor ADX 1.0 (AUTOVEX 2.0 → VexFin)",
                                 subtitle = "Importação offline assinada • Escopo FINANCIAL_CORE (12 entidades)",
@@ -1006,19 +1039,15 @@ fun ReportsAdxScreen(
                                 AdxReceiptViewer(receipt = receipt)
                             }
                         }
-                    }
 
-                    // Audit Log History
-                    item(key = "audit_header") {
+                        // Audit Log History
                         SectionPlateHeader(
                             title = "Histórico de Alterações (Auditoria Local)",
                             subtitle = "${state.auditLogs.size} eventos registrados",
                             icon = Icons.Default.History
                         )
-                    }
 
-                    if (state.auditLogs.isEmpty()) {
-                        item(key = "audit_empty") {
+                        if (state.auditLogs.isEmpty()) {
                             MetallicSteelCard(contentPadding = PaddingValues(16.dp)) {
                                 EngravedLabel(
                                     text = "Nenhuma alteração registrada ainda. Todas as criações, liquidações e fechamentos de período ficam auditados aqui.",
@@ -1026,52 +1055,50 @@ fun ReportsAdxScreen(
                                     maxLines = 3
                                 )
                             }
-                        }
-                    } else {
-                        items(state.auditLogs.take(15), key = { it.id }) { log ->
-                            MetallicSteelCard(
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                        } else {
+                            state.auditLogs.take(15).forEach { log ->
+                                MetallicSteelCard(
+                                    cornerRadius = 14.dp,
+                                    contentPadding = PaddingValues(12.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Shield,
-                                            contentDescription = null,
-                                            tint = colors.steelHighlight,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Default.Shield,
+                                                contentDescription = null,
+                                                tint = colors.steelHighlight,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            EngravedLabel(
+                                                text = "${log.entityType} • ${log.action}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.telemetryCyan
+                                            )
+                                        }
                                         EngravedLabel(
-                                            text = "${log.entityType} • ${log.action}",
+                                            text = CurrencyFormatter.formatShortDate(log.timestampMillis),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = colors.telemetryCyan
+                                            color = colors.textMuted
                                         )
                                     }
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     EngravedLabel(
-                                        text = CurrencyFormatter.formatShortDate(log.timestampMillis),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textMuted
+                                        text = AuditLogFormatter.formatHeadline(log.summary),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 3
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                EngravedLabel(
-                                    text = AuditLogFormatter.formatHeadline(log.summary),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textPrimary,
-                                    maxLines = 3
-                                )
                             }
                         }
                     }
-                }
 
-                ReportTab.BACKUP_RESTORE -> {
-                    item(key = "vexfin_backup_restore_section") {
+                    ReportTab.BACKUP_RESTORE -> {
                         VexFinBackupSection(
                             uiState = backupUiState,
                             onStartExport = onStartBackupExport,
@@ -1082,11 +1109,16 @@ fun ReportsAdxScreen(
                             onRestoreSelectCancelled = onCancelBackupRestoreSelect,
                             onConfirmRestore = onConfirmBackupRestore,
                             onCancelRestorePreview = onCancelBackupRestorePreview,
-                            onDismissStatus = onDismissBackupStatus
+                            onDismissStatus = onDismissBackupStatus,
+                            backupControlState = backupControlState,
+                            onTriggerAutoBackupNow = onTriggerAutoBackupNow,
+                            onRestoreAutoCopy = onRestoreAutoCopy
                         )
                     }
                 }
             }
+        }
+    }
 
             item { Spacer(modifier = Modifier.height(20.dp)) }
         }

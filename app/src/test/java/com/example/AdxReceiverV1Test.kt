@@ -111,6 +111,7 @@ class AdxReceiverV1Test {
         val items = linkedMapOf<String, AccountEntity>()
         override fun observeActiveAccounts(): Flow<List<AccountEntity>> = MutableStateFlow(items.values.toList())
         override suspend fun getActiveAccountsOnce(): List<AccountEntity> = items.values.filter { it.isActive }
+        override suspend fun getAllOnce(): List<AccountEntity> = items.values.toList()
         override suspend fun upsert(account: AccountEntity) { items[account.id] = account }
         override suspend fun deleteDemoAccounts() { items.values.removeIf { it.isDemoData } }
     }

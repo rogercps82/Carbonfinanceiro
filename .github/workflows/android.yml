@@ -15,6 +15,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & Test VexFin Android
@@ -35,7 +38,9 @@ jobs:
           test -f "settings.gradle.kts" || { echo "ERROR: settings.gradle.kts not found"; exit 1; }
           test -f "build.gradle.kts" || { echo "ERROR: build.gradle.kts not found"; exit 1; }
           test -f "app/build.gradle.kts" || { echo "ERROR: app/build.gradle.kts not found"; exit 1; }
+          test -f "gradle/libs.versions.toml" || { echo "ERROR: gradle/libs.versions.toml not found"; exit 1; }
           test -f "gradle/wrapper/gradle-wrapper.properties" || { echo "ERROR: gradle-wrapper.properties not found"; exit 1; }
+          test -f "gradle/wrapper/gradle-wrapper.jar" || { echo "ERROR: gradle-wrapper.jar not found"; exit 1; }
           test -d "app/src/main" || { echo "ERROR: app/src/main directory not found"; exit 1; }
           echo "Project structure verified successfully."
 
@@ -50,45 +55,64 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: 4. Install Required Android SDK Components
+      - name: 4. Verify or Install Required Android SDK Components
         run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Using Android SDK at: $SDK_ROOT"
           echo "Accepting Android SDK licenses..."
-          yes | sdkmanager --licenses || true
-
-          echo "Inspecting available SDK packages..."
-          AVAILABLE_PKGS=$(sdkmanager --list 2>/dev/null || true)
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
           INSTALL_LIST=()
+          NEED_LIST_QUERY=false
 
-          # Verify build-tools 36.0.0 availability
-          if echo "$AVAILABLE_PKGS" | grep -q "build-tools;36.0.0"; then
-            echo "Found valid package: build-tools;36.0.0"
-            INSTALL_LIST+=("build-tools;36.0.0")
+          if [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            NEED_LIST_QUERY=true
           else
-            echo "Warning: build-tools;36.0.0 not found in sdkmanager listing"
+            echo "Already installed: build-tools;36.0.0 (skipping reinstall)"
           fi
 
-          # Verify platform for compileSdk 36.1 (prefer platforms;android-36.1, fallback to platforms;android-36)
-          if echo "$AVAILABLE_PKGS" | grep -q "platforms;android-36.1"; then
-            echo "Found valid package: platforms;android-36.1"
-            INSTALL_LIST+=("platforms;android-36.1")
-          elif echo "$AVAILABLE_PKGS" | grep -q "platforms;android-36"; then
-            echo "platforms;android-36.1 not available. Using fallback: platforms;android-36"
-            INSTALL_LIST+=("platforms;android-36")
+          if [ ! -d "$SDK_ROOT/platforms/android-36.1" ]; then
+            NEED_LIST_QUERY=true
           else
-            echo "Warning: Neither platforms;android-36.1 nor platforms;android-36 found in sdkmanager listing"
+            echo "Already installed: platforms;android-36.1 (skipping reinstall)"
+          fi
+
+          if [ "$NEED_LIST_QUERY" = true ]; then
+            echo "Inspecting available SDK packages..."
+            AVAILABLE_PKGS=$(sdkmanager --list 2>/dev/null || true)
+
+            if [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+              if echo "$AVAILABLE_PKGS" | grep -q "build-tools;36.0.0"; then
+                echo "Queueing package: build-tools;36.0.0"
+                INSTALL_LIST+=("build-tools;36.0.0")
+              else
+                echo "Warning: build-tools;36.0.0 not found in sdkmanager listing"
+              fi
+            fi
+
+            if [ ! -d "$SDK_ROOT/platforms/android-36.1" ]; then
+              if echo "$AVAILABLE_PKGS" | grep -q "platforms;android-36.1"; then
+                echo "Queueing package: platforms;android-36.1"
+                INSTALL_LIST+=("platforms;android-36.1")
+              elif [ ! -d "$SDK_ROOT/platforms/android-36" ] && echo "$AVAILABLE_PKGS" | grep -q "platforms;android-36"; then
+                echo "platforms;android-36.1 not available. Using fallback: platforms;android-36"
+                INSTALL_LIST+=("platforms;android-36")
+              else
+                echo "Warning: Neither platforms;android-36.1 nor platforms;android-36 available for install"
+              fi
+            fi
           fi
 
           if [ ${#INSTALL_LIST[@]} -gt 0 ]; then
-            echo "Installing verified packages: ${INSTALL_LIST[*]}"
+            echo "Installing missing SDK packages: ${INSTALL_LIST[*]}"
             sdkmanager --install "${INSTALL_LIST[@]}"
           else
-            echo "No additional packages to install."
+            echo "All required Android SDK components are already available."
           fi
 
       - name: 5. Prepare Environment Configuration and Keystore
         run: |
-          # 1. Provide local.properties pointing to SDK
+          # 1. Provide local.properties pointing to runner SDK
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
 
           # 2. Provide .env for Secrets Gradle Plugin if not already present
@@ -100,14 +124,15 @@ jobs:
             fi
           fi
 
-          # 3. Provide debug.keystore required by signingConfigs.debugConfig
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+          # 3. Restore debug.keystore required by signingConfigs.debugConfig
+          if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
             echo "Restoring debug.keystore from debug.keystore.base64..."
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then
             echo "Generating fallback debug.keystore..."
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+          test -s debug.keystore || { echo "ERROR: debug.keystore is missing or empty"; exit 1; }
 
       - name: 6. Set up Gradle with Cache
         uses: gradle/actions/setup-gradle@v4
@@ -139,11 +164,50 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-robolectric-m2-
 
-      - name: 8. Run Unit Tests (./gradlew test)
-        run: ./gradlew test --stacktrace
+      - name: 8. Run Unit & Robolectric Tests (./gradlew :app:testDebugUnitTest)
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: 9. Compile Debug APK (./gradlew assembleDebug)
-        run: ./gradlew assembleDebug --stacktrace
+      - name: 9. Compile Debug APK (./gradlew :app:assembleDebug)
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: 9b. Verify Generated Debug APK (Integrity, Size, ABI & SHA-256)
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_PATH" || { echo "ERROR: Expected APK not found or empty at $APK_PATH"; exit 1; }
+
+          echo "=== Checking APK ZIP Archive Integrity ==="
+          unzip -t "$APK_PATH" > /dev/null
+
+          echo "=== Checking APK Manifest & Native ABIs ==="
+          unzip -l "$APK_PATH" | grep -E "AndroidManifest\.xml|lib/" || true
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            echo "=== Verifying APK Signature with $APKSIGNER ==="
+            "$APKSIGNER" verify --verbose "$APK_PATH"
+          else
+            echo "Note: apksigner not found under $SDK_ROOT/build-tools; skipped signature verification."
+          fi
+
+          SIZE_HUMAN=$(ls -lh "$APK_PATH" | awk '{print $5}')
+          SIZE_BYTES=$(stat -c '%s' "$APK_PATH")
+          SHA256_HASH=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          sha256sum "$APK_PATH" | tee "${APK_PATH}.sha256"
+
+          echo "APK Path:   $APK_PATH"
+          echo "APK Size:   $SIZE_HUMAN ($SIZE_BYTES bytes)"
+          echo "APK SHA256: $SHA256_HASH"
+
+          {
+            echo "## VexFin Android CI Validation Summary"
+            echo ""
+            echo "- **Unit & Robolectric Tests (\`:app:testDebugUnitTest\`)**: Passed"
+            echo "- **Debug APK Build (\`:app:assembleDebug\`)**: Passed"
+            echo "- **APK Path**: \`$APK_PATH\`"
+            echo "- **APK Size**: \`$SIZE_HUMAN\` (\`$SIZE_BYTES\` bytes)"
+            echo "- **SHA-256**: \`$SHA256_HASH\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 10. Publish Test Reports Artifact
         if: always()
@@ -161,6 +225,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vexfin-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/app-debug.apk.sha256
           retention-days: 14
           if-no-files-found: error

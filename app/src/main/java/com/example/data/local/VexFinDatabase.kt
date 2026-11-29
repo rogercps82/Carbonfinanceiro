@@ -222,6 +222,13 @@ abstract class VexFinDatabase : RoomDatabase() {
             }
         }
 
+        fun createRevisionCallback(): RoomDatabase.Callback = object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                VexFinRevisionSqliteBridge.ensureInstalled(db)
+            }
+        }
+
         fun getInstance(context: Context): VexFinDatabase {
             return instance ?: synchronized(this) {
                 instance ?: run {
@@ -237,6 +244,7 @@ abstract class VexFinDatabase : RoomDatabase() {
                         DATABASE_NAME
                     )
                         .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                        .addCallback(createRevisionCallback())
                         .build()
                         .also { instance = it }
                 }

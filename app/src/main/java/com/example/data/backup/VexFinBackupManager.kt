@@ -3,8 +3,10 @@ package com.example.data.backup
 import android.content.Context
 import androidx.room.withTransaction
 import com.example.data.local.AdxAttachmentEntity
+import com.example.data.local.RoomSqliteRevisionSource
 import com.example.data.local.VexFinBackupDao
 import com.example.data.local.VexFinDatabase
+import com.example.data.local.VexFinRevisionSource
 import com.example.domain.backup.DatabaseOccupancyCounts
 import com.example.domain.backup.DatabaseOccupancyResult
 import com.example.domain.backup.VexFinBackupCodec
@@ -61,13 +63,28 @@ sealed class VexFinPreparedExport {
         val sizeBytes: Long,
         val archiveSha256: String,
         val rootSha256: String,
-        val manifest: VexFinBackupManifest
+        val manifest: VexFinBackupManifest,
+        val snapshotRevision: Long = 0L
     ) : VexFinPreparedExport()
 
     data class Error(
         val message: String,
         val details: List<String> = emptyList()
     ) : VexFinPreparedExport()
+}
+
+sealed class PrivateBackupSnapshotWriteResult {
+    data class Written(
+        val file: File,
+        val prepared: VexFinPreparedExport.Ready
+    ) : PrivateBackupSnapshotWriteResult()
+
+    data object Busy : PrivateBackupSnapshotWriteResult()
+
+    data class Error(
+        val message: String,
+        val details: List<String> = emptyList()
+    ) : PrivateBackupSnapshotWriteResult()
 }
 
 /**
@@ -236,7 +253,8 @@ class VexFinBackupManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val attachmentPromoter: VexFinAttachmentPromoter = DefaultVexFinAttachmentPromoter,
-    private val safetyBackupOverride: (suspend () -> SafetyBackupResult)? = null
+    private val safetyBackupOverride: (suspend () -> SafetyBackupResult)? = null,
+    private val revisionSource: VexFinRevisionSource? = null
 ) {
 
     private val operationMutex = Mutex()
@@ -371,6 +389,48 @@ class VexFinBackupManager(
     ) {
         withContext(ioDispatcher) {
             buildValidatedExportSnapshotInternal(timestampMillis = clock())
+        }
+    }
+
+    /**
+     * Captures a consistent snapshot (14 tables + attachments + exact SQLite revision) and writes it
+     * atomically (`.tmp` -> `fd.sync()` -> rename -> reopen & verify) into a private file under a single
+     * exclusive [operationMutex] lock. Never modifies the database and never touches external `.vexfin` files.
+     */
+    suspend fun captureAndWritePrivateSnapshot(
+        resolveTargetFile: (VexFinPreparedExport.Ready) -> File
+    ): PrivateBackupSnapshotWriteResult = executeExclusive(
+        onBusy = { PrivateBackupSnapshotWriteResult.Busy }
+    ) {
+        withContext(ioDispatcher) {
+            val prepared = buildValidatedExportSnapshotInternal(timestampMillis = clock())
+            when (prepared) {
+                is VexFinPreparedExport.Error -> PrivateBackupSnapshotWriteResult.Error(
+                    message = prepared.message,
+                    details = prepared.details
+                )
+                is VexFinPreparedExport.Ready -> {
+                    val targetFile = resolveTargetFile(prepared)
+                    try {
+                        writeAtomicFileAndVerify(
+                            bytes = prepared.archiveBytes,
+                            targetFile = targetFile,
+                            expectedArchiveSha256 = prepared.archiveSha256,
+                            expectedRootSha256 = prepared.rootSha256,
+                            expectedManifest = prepared.manifest
+                        )
+                        PrivateBackupSnapshotWriteResult.Written(
+                            file = targetFile,
+                            prepared = prepared
+                        )
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        PrivateBackupSnapshotWriteResult.Error(
+                            message = "Falha ao gravar cópia interna: ${t.message ?: "erro de I/O"}"
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -797,9 +857,11 @@ class VexFinBackupManager(
     // =========================================================================
 
     private suspend fun buildValidatedExportSnapshotInternal(timestampMillis: Long): VexFinPreparedExport {
-        // 1. Read all 14 tables in a single consistent read transaction (no LIMIT, no filters).
+        // 1. Read all 14 tables AND current committed revision inside a single consistent read transaction.
+        var capturedSnapshotRevision = 0L
         val rawSnapshot: VexFinBackupPayload = try {
             transactionRunner.runInTransaction {
+                capturedSnapshotRevision = revisionSource?.readRevisionStateInActiveTxOrDb()?.dataRevision ?: 0L
                 VexFinBackupPayload(
                     accounts = backupDao.getAllAccounts(),
                     categories = backupDao.getAllCategories(),
@@ -820,6 +882,12 @@ class VexFinBackupManager(
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            logExportDiagnostic(
+                stage = "BUILD_SNAPSHOT_READ",
+                revision = capturedSnapshotRevision,
+                payload = null,
+                errorSummary = listOf("exception=${t::class.java.simpleName}")
+            )
             return VexFinPreparedExport.Error(
                 message = "Falha ao ler tabelas do banco Room v3 para exportação.",
                 details = listOf(t.message ?: t::class.java.simpleName)
@@ -882,6 +950,12 @@ class VexFinBackupManager(
         }
 
         if (attachmentErrors.isNotEmpty()) {
+            logExportDiagnostic(
+                stage = "BUILD_SNAPSHOT_ATTACHMENTS",
+                revision = capturedSnapshotRevision,
+                payload = rawSnapshot,
+                errorSummary = attachmentErrors.map(::classifyValidationErrorAnonymously)
+            )
             return VexFinPreparedExport.Error(
                 message = "Inconsistência encontrada nos anexos físicos durante a exportação.",
                 details = attachmentErrors
@@ -899,6 +973,12 @@ class VexFinBackupManager(
             schemaVersion = VexFinDatabase.CURRENT_VERSION
         )
         if (encoded is VexFinBackupEncodeResult.Failure) {
+            logExportDiagnostic(
+                stage = "BUILD_SNAPSHOT_ENCODE",
+                revision = capturedSnapshotRevision,
+                payload = exportPayload,
+                errorSummary = encoded.errors.map(::classifyValidationErrorAnonymously)
+            )
             return VexFinPreparedExport.Error(
                 message = "Falha na codificação do arquivo '.vexfin'.",
                 details = encoded.errors
@@ -909,6 +989,12 @@ class VexFinBackupManager(
         // 4. Mandatory full re-validation of the generated ".vexfin" archive.
         val revalidated = VexFinBackupCodec.decodeAndValidate(success.bytes)
         if (revalidated is VexFinBackupValidationResult.Invalid) {
+            logExportDiagnostic(
+                stage = "BUILD_SNAPSHOT_REVALIDATE",
+                revision = capturedSnapshotRevision,
+                payload = exportPayload,
+                errorSummary = revalidated.errors.map(::classifyValidationErrorAnonymously)
+            )
             return VexFinPreparedExport.Error(
                 message = "O arquivo '.vexfin' gerado falhou na autovalidação pós-codificação.",
                 details = revalidated.errors
@@ -919,6 +1005,12 @@ class VexFinBackupManager(
             parsed.integrity.rootSha256 != success.integrity.rootSha256 ||
             parsed.manifest.recordCounts != success.manifest.recordCounts
         ) {
+            logExportDiagnostic(
+                stage = "BUILD_SNAPSHOT_INTEGRITY",
+                revision = capturedSnapshotRevision,
+                payload = exportPayload,
+                errorSummary = listOf("checksum_or_count_mismatch")
+            )
             return VexFinPreparedExport.Error(
                 message = "Divergência de integridade detectada na autovalidação do arquivo '.vexfin'."
             )
@@ -930,7 +1022,8 @@ class VexFinBackupManager(
             sizeBytes = success.bytes.size.toLong(),
             archiveSha256 = success.archiveSha256,
             rootSha256 = success.integrity.rootSha256,
-            manifest = success.manifest
+            manifest = success.manifest,
+            snapshotRevision = capturedSnapshotRevision
         )
     }
 
@@ -942,6 +1035,7 @@ class VexFinBackupManager(
         val finalCategories = payload.categories + missingDefaults
 
         transactionRunner.runInTransaction {
+            revisionSource?.suppressTriggersInsideActiveTx()
             // 1. Delete all 14 tables in child-to-parent dependency order.
             backupDao.deleteAllAdxAttachments()
             backupDao.deleteAllAdxReceiptHistory()
@@ -1001,6 +1095,7 @@ class VexFinBackupManager(
                     "Divergência de contagem pré-commit nas tabelas: ${mismatches.joinToString(", ")}"
                 )
             }
+            revisionSource?.finishRestoreRevisionBumpInsideActiveTx(clock())
         }
     }
 
@@ -1514,7 +1609,8 @@ class VexFinBackupManager(
                 },
                 filesDir = appCtx.filesDir,
                 appVersion = appVersion,
-                adxTrustStore = adxTrustStore
+                adxTrustStore = adxTrustStore,
+                revisionSource = RoomSqliteRevisionSource(database)
             )
         }
 
@@ -1578,6 +1674,43 @@ class VexFinBackupManager(
             } catch (_: Throwable) {
                 DEFAULT_APP_VERSION
             }
+        }
+
+        private const val DIAGNOSTIC_TAG = "VexFinBackupDiag"
+        private val REF_ERROR_PATTERN = Regex("Referência inválida em ([a-z_]+)\\([^)]*\\)\\.([a-zA-Z0-9_]+)")
+
+        internal fun classifyValidationErrorAnonymously(rawError: String): String {
+            REF_ERROR_PATTERN.find(rawError)?.let { match ->
+                return "invalid_ref(table=${match.groupValues[1]},field=${match.groupValues[2]})"
+            }
+            return when {
+                rawError.contains("Arquivo físico ausente", ignoreCase = true) -> "missing_attachment_file"
+                rawError.contains("SHA-256", ignoreCase = true) -> "sha256_mismatch"
+                rawError.contains("Parcelamento", ignoreCase = true) -> "installment_inconsistency"
+                rawError.contains("Chave primária duplicada", ignoreCase = true) -> "duplicate_primary_key"
+                rawError.contains("adx_attachments", ignoreCase = true) -> "attachment_validation_error"
+                else -> "validation_error"
+            }
+        }
+
+        internal fun logExportDiagnostic(
+            stage: String,
+            revision: Long,
+            payload: VexFinBackupPayload?,
+            errorSummary: List<String>
+        ) {
+            val countsPart = if (payload != null) {
+                "counts[acc=${payload.accounts.size},cat=${payload.categories.size},tx=${payload.transactions.size}," +
+                    "veh=${payload.vehicles.size},vev=${payload.vehicleEvents.size},reimb=${payload.reimbursements.size}," +
+                    "per=${payload.financialPeriods.size},aud=${payload.auditLogs.size},adxLog=${payload.adxImportLogs.size}," +
+                    "adxPkg=${payload.adxPackageHistory.size},adxMap=${payload.adxEntityMappings.size}," +
+                    "adxConf=${payload.adxConflicts.size},adxRec=${payload.adxReceiptHistory.size},adxAtt=${payload.adxAttachments.size}]"
+            } else {
+                "counts[unavailable]"
+            }
+            val classes = errorSummary.distinct().take(6).joinToString(",")
+            val msg = "stage=$stage rev=$revision errorCount=${errorSummary.size} classes=[$classes] $countsPart"
+            runCatching { android.util.Log.w(DIAGNOSTIC_TAG, msg) }
         }
     }
 }

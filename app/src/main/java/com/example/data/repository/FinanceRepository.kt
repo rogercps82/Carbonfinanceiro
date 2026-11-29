@@ -10,6 +10,7 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.VehicleEntity
 import com.example.data.local.VehicleEventEntity
 import com.example.data.local.VexFinDatabase
+import com.example.data.local.VexFinRevisionSqliteBridge
 import com.example.domain.model.AccountType
 import com.example.domain.model.AuditFieldChange
 import com.example.domain.model.AuditLogFormatter
@@ -66,7 +67,8 @@ sealed class OperationResult<out T> {
 
 class FinanceRepository(
     private val db: VexFinDatabase,
-    val adxTrustStore: AdxKeyTrustStore = InMemoryAdxKeyTrustStore()
+    val adxTrustStore: AdxKeyTrustStore = InMemoryAdxKeyTrustStore(),
+    private val onDataCommitted: (String) -> Unit = {}
 ) {
     private val accountDao = db.accountDao()
     private val categoryDao = db.categoryDao()
@@ -119,7 +121,9 @@ class FinanceRepository(
     suspend fun commitAdxPackage(
         parsedPackage: AdxParsedPackageV1,
         attachmentsPrivateDir: File
-    ): AdxReceiptV1 = adxGateway.commitAdxPackage(parsedPackage, attachmentsPrivateDir)
+    ): AdxReceiptV1 = adxGateway.commitAdxPackage(parsedPackage, attachmentsPrivateDir).also {
+        onDataCommitted("ADX_PACKAGE_COMMIT")
+    }
 
     fun registerTrustedAutovexPublicKey(publicKeyBase64OrPem: String): OperationResult<String> {
         return try {
@@ -135,6 +139,11 @@ class FinanceRepository(
                 }
                 else -> return OperationResult.Error("TrustStore atual não permite registro manual de chave.")
             }
+            VexFinRevisionSqliteBridge.bumpNonRoomRevision(
+                db = db.openHelper.writableDatabase,
+                reason = "ADX_TRUST_KEY_REGISTERED"
+            )
+            onDataCommitted("ADX_TRUST_KEY_REGISTERED")
             OperationResult.Success(fp, "Chave pública do AUTOVEX pareada (fingerprint: $fp).")
         } catch (e: Exception) {
             OperationResult.Error("Chave pública ECDSA P-256 inválida: ${e.message ?: "verifique formato Base64/PEM"}.")
@@ -168,6 +177,14 @@ class FinanceRepository(
         categoryDao.insertAll(VexFinDatabase.defaultStructuralCategories())
     }
 
+    private suspend fun ensureStructuralCategoryPresent(categoryId: String) {
+        if (categoryDao.getById(categoryId) != null) return
+        val structural = VexFinDatabase.defaultStructuralCategories().firstOrNull { it.id == categoryId }
+        if (structural != null) {
+            categoryDao.insertAll(listOf(structural))
+        }
+    }
+
     fun observeTransactionAuditLogs(transactionId: String): Flow<List<AuditLogEntity>> =
         auditLogDao.observeLogsForEntity("TRANSACTION", transactionId)
 
@@ -194,7 +211,7 @@ class FinanceRepository(
             ?: CategoryVisualCatalog.defaultIconFor(type)
         val resolvedColor = CategoryVisualCatalog.normalizeColorHex(colorHex, type)
 
-        return db.withTransaction {
+        val result = db.withTransaction {
             val existingCategories = categoryDao.getAllOnce()
             val duplicate = existingCategories.firstOrNull {
                 it.type == type && it.name.trim().equals(trimmedName, ignoreCase = true)
@@ -231,6 +248,7 @@ class FinanceRepository(
             )
             OperationResult.Success(created, "Categoria '${created.name}' criada com sucesso.")
         }
+        return notifyIfCommitted("CATEGORY_CREATE", result)
     }
 
     suspend fun renameCategory(
@@ -247,7 +265,7 @@ class FinanceRepository(
             return OperationResult.Error("O nome da categoria deve ter no máximo 48 caracteres.")
         }
 
-        return db.withTransaction {
+        val result = db.withTransaction {
             val existing = categoryDao.getById(categoryId)
                 ?: return@withTransaction OperationResult.Error("Categoria não encontrada.")
             if (!existing.isCustom) {
@@ -306,12 +324,15 @@ class FinanceRepository(
             )
             OperationResult.Success(updated, "Categoria atualizada.")
         }
+        return notifyIfCommitted("CATEGORY_UPDATE", result)
     }
 
     suspend fun setCategoryArchived(
         categoryId: String,
         archived: Boolean
-    ): OperationResult<CategoryEntity> = db.withTransaction {
+    ): OperationResult<CategoryEntity> {
+        var didMutate = false
+        val result = db.withTransaction {
         val existing = categoryDao.getById(categoryId)
             ?: return@withTransaction OperationResult.Error("Categoria não encontrada.")
         if (!existing.isCustom) {
@@ -322,6 +343,7 @@ class FinanceRepository(
         }
         val updated = existing.copy(isArchived = archived)
         categoryDao.upsert(updated)
+        didMutate = true
         logAudit(
             entityType = "CATEGORY",
             entityId = updated.id,
@@ -345,31 +367,39 @@ class FinanceRepository(
             updated,
             if (archived) "Categoria arquivada. Lançamentos históricos preservados." else "Categoria reativada."
         )
+        }
+        if (didMutate && result is OperationResult.Success) {
+            onDataCommitted("CATEGORY_ARCHIVE")
+        }
+        return result
     }
 
-    suspend fun deleteCustomCategoryIfUnused(categoryId: String): OperationResult<Unit> = db.withTransaction {
-        val existing = categoryDao.getById(categoryId)
-            ?: return@withTransaction OperationResult.Error("Categoria não encontrada.")
-        if (!existing.isCustom) {
-            return@withTransaction OperationResult.Error("Categorias estruturais do sistema não podem ser excluídas.")
-        }
-        val usageCount = transactionDao.countByCategoryId(categoryId)
-        if (usageCount > 0) {
-            return@withTransaction OperationResult.Error(
-                "Esta categoria possui $usageCount lançamento(s) vinculado(s). Arquive-a para preservar os relatórios."
+    suspend fun deleteCustomCategoryIfUnused(categoryId: String): OperationResult<Unit> {
+        val result = db.withTransaction {
+            val existing = categoryDao.getById(categoryId)
+                ?: return@withTransaction OperationResult.Error("Categoria não encontrada.")
+            if (!existing.isCustom) {
+                return@withTransaction OperationResult.Error("Categorias estruturais do sistema não podem ser excluídas.")
+            }
+            val usageCount = transactionDao.countByCategoryId(categoryId)
+            if (usageCount > 0) {
+                return@withTransaction OperationResult.Error(
+                    "Esta categoria possui $usageCount lançamento(s) vinculado(s). Arquive-a para preservar os relatórios."
+                )
+            }
+            categoryDao.deleteById(categoryId)
+            logAudit(
+                entityType = "CATEGORY",
+                entityId = existing.id,
+                action = "DELETE",
+                summary = AuditLogFormatter.encode(
+                    headline = "Categoria personalizada '${existing.name}' excluída (sem uso).",
+                    changes = listOf(AuditFieldChange("Nome", existing.name, "Excluída"))
+                )
             )
+            OperationResult.Success(Unit, "Categoria excluída.")
         }
-        categoryDao.deleteById(categoryId)
-        logAudit(
-            entityType = "CATEGORY",
-            entityId = existing.id,
-            action = "DELETE",
-            summary = AuditLogFormatter.encode(
-                headline = "Categoria personalizada '${existing.name}' excluída (sem uso).",
-                changes = listOf(AuditFieldChange("Nome", existing.name, "Excluída"))
-            )
-        )
-        OperationResult.Success(Unit, "Categoria excluída.")
+        return notifyIfCommitted("CATEGORY_DELETE", result)
     }
 
     suspend fun createAccount(
@@ -393,9 +423,12 @@ class FinanceRepository(
             dueDay = dueDay,
             lastFourDigits = lastFourDigits.take(4)
         )
-        accountDao.upsert(entity)
-        logAudit("ACCOUNT", entity.id, "CREATE", "Conta '${entity.name}' (${entity.type.name}) cadastrada.")
-        return OperationResult.Success(entity, "Conta cadastrada com sucesso.")
+        val result = db.withTransaction {
+            accountDao.upsert(entity)
+            logAudit("ACCOUNT", entity.id, "CREATE", "Conta '${entity.name}' (${entity.type.name}) cadastrada.")
+            OperationResult.Success(entity, "Conta cadastrada com sucesso.")
+        }
+        return notifyIfCommitted("ACCOUNT_CREATE", result)
     }
 
     suspend fun createTransaction(
@@ -426,7 +459,8 @@ class FinanceRepository(
             return OperationResult.Error(validation.reasons.first())
         }
 
-        return db.withTransaction {
+        val result = db.withTransaction {
+            ensureStructuralCategoryPresent(categoryId)
             val category = categoryDao.getById(categoryId)
                 ?: return@withTransaction OperationResult.Error("Categoria selecionada não encontrada.")
             if (category.type != type) {
@@ -521,13 +555,15 @@ class FinanceRepository(
             }
             OperationResult.Success(created, "Lançamento salvo com sucesso.")
         }
+        return notifyIfCommitted("TRANSACTION_CREATE_${type.name}", result)
     }
 
     suspend fun settleTransaction(
         transactionId: String,
         additionalAmountCents: Long,
         manualPeriodOverride: Boolean = false
-    ): OperationResult<TransactionEntity> = db.withTransaction {
+    ): OperationResult<TransactionEntity> {
+        val result = db.withTransaction {
         val existing = transactionDao.getById(transactionId)
             ?: return@withTransaction OperationResult.Error("Lançamento não encontrado.")
         val protectionError = checkTransactionProtection(existing, allowTransfer = true)
@@ -595,6 +631,8 @@ class FinanceRepository(
             )
         )
         OperationResult.Success(updated, "Movimentação efetivada.")
+        }
+        return notifyIfCommitted("TRANSACTION_SETTLE", result)
     }
 
     suspend fun checkTransactionProtectionMessage(transactionId: String): OperationResult<TransactionEntity> {
@@ -649,7 +687,7 @@ class FinanceRepository(
             return OperationResult.Error("Informe um valor efetivado maior que zero para liquidação parcial.")
         }
 
-        return db.withTransaction {
+        val result = db.withTransaction {
             val existing = transactionDao.getById(transactionId)
                 ?: return@withTransaction OperationResult.Error("Lançamento não encontrado.")
             val blockReason = checkTransactionProtection(existing, allowTransfer = false)
@@ -662,6 +700,7 @@ class FinanceRepository(
                 ?: return@withTransaction OperationResult.Error("Conta selecionada não encontrada.")
             val oldAccountName = accounts.firstOrNull { it.id == existing.accountId }?.name ?: existing.accountId
 
+            ensureStructuralCategoryPresent(categoryId)
             val categories = categoryDao.getAllOnce()
             val newCategory = categories.firstOrNull { it.id == categoryId }
                 ?: return@withTransaction OperationResult.Error("Categoria selecionada não encontrada.")
@@ -814,13 +853,15 @@ class FinanceRepository(
             )
             OperationResult.Success(updated, "Lançamento atualizado com sucesso.")
         }
+        return notifyIfCommitted("TRANSACTION_UPDATE", result)
     }
 
     suspend fun cancelTransaction(
         transactionId: String,
         reason: String = "",
         manualPeriodOverride: Boolean = false
-    ): OperationResult<TransactionEntity> = db.withTransaction {
+    ): OperationResult<TransactionEntity> {
+        val result = db.withTransaction {
         val existing = transactionDao.getById(transactionId)
             ?: return@withTransaction OperationResult.Error("Lançamento não encontrado.")
         val blockReason = checkTransactionProtection(existing, allowTransfer = true)
@@ -873,6 +914,8 @@ class FinanceRepository(
             )
         )
         OperationResult.Success(updated, "Lançamento cancelado e saldo recalculado.")
+        }
+        return notifyIfCommitted("TRANSACTION_CANCEL", result)
     }
 
     private suspend fun checkTransactionProtection(
@@ -908,13 +951,16 @@ class FinanceRepository(
         transferDateMillis: Long = System.currentTimeMillis(),
         manualPeriodOverride: Boolean = false
     ): OperationResult<TransactionEntity> {
+        if (fromAccountId.isBlank() || toAccountId.isBlank()) {
+            return OperationResult.Error("Selecione contas de origem e destino válidas.")
+        }
         if (fromAccountId == toAccountId) {
             return OperationResult.Error("Selecione contas de origem e destino diferentes.")
         }
         if (amountCents <= 0L) {
             return OperationResult.Error("O valor da transferência deve ser maior que zero.")
         }
-        return db.withTransaction {
+        val result = db.withTransaction {
             val periods = periodDao.getPeriodsOnce()
             val guard = FinancialRulesEngine.checkPeriodProtection(
                 targetDateMillis = transferDateMillis,
@@ -928,6 +974,15 @@ class FinanceRepository(
                     reason = guard.reason
                 )
             }
+            val activeAccounts = accountDao.getActiveAccountsOnce()
+            if (activeAccounts.none { it.id == fromAccountId }) {
+                return@withTransaction OperationResult.Error("Conta de origem não encontrada.")
+            }
+            if (activeAccounts.none { it.id == toAccountId }) {
+                return@withTransaction OperationResult.Error("Conta de destino não encontrada.")
+            }
+            ensureStructuralCategoryPresent("cat_trf_internal")
+
             val now = System.currentTimeMillis()
             val tx = TransactionEntity(
                 title = description.ifBlank { "Transferência entre Contas" },
@@ -968,6 +1023,7 @@ class FinanceRepository(
             )
             OperationResult.Success(tx, "Transferência realizada.")
         }
+        return notifyIfCommitted("TRANSFER_CREATE", result)
     }
 
     suspend fun createVehicle(
@@ -983,9 +1039,12 @@ class FinanceRepository(
             odometerKm = odometerKm.coerceAtLeast(0.0),
             reimbursementRatePerKmCents = reimbursementRatePerKmCents.coerceAtLeast(0L)
         )
-        vehicleDao.upsertVehicle(entity)
-        logAudit("VEHICLE", entity.id, "CREATE", "Veículo '${entity.name}' (${entity.plate}) cadastrado.")
-        return OperationResult.Success(entity, "Veículo cadastrado.")
+        val result = db.withTransaction {
+            vehicleDao.upsertVehicle(entity)
+            logAudit("VEHICLE", entity.id, "CREATE", "Veículo '${entity.name}' (${entity.plate}) cadastrado.")
+            OperationResult.Success(entity, "Veículo cadastrado.")
+        }
+        return notifyIfCommitted("VEHICLE_CREATE", result)
     }
 
     /**
@@ -1006,12 +1065,13 @@ class FinanceRepository(
         eventDateMillis: Long = System.currentTimeMillis(),
         manualPeriodOverride: Boolean = false
     ): OperationResult<VehicleEventEntity> {
+        if (vehicleId.isBlank()) return OperationResult.Error("Selecione um veículo válido para registrar o evento.")
         if (description.isBlank()) return OperationResult.Error("Informe a descrição do evento veicular.")
         if (costType == VehicleCostType.TOLL && tollSource.isNullOrBlank()) {
             return OperationResult.Error("Informe a fonte original do pedágio (ex.: Sem Parar, Veloe, Manual).")
         }
 
-        return db.withTransaction {
+        val result = db.withTransaction {
             val periods = periodDao.getPeriodsOnce()
             val guard = FinancialRulesEngine.checkPeriodProtection(
                 targetDateMillis = eventDateMillis,
@@ -1026,9 +1086,17 @@ class FinanceRepository(
                 )
             }
 
+            val vehicle = vehicleDao.getVehiclesOnce().firstOrNull { it.id == vehicleId }
+                ?: return@withTransaction OperationResult.Error("Veículo selecionado não encontrado.")
+            if (amountCents > 0L && !accountId.isNullOrBlank() &&
+                accountDao.getActiveAccountsOnce().none { it.id == accountId }
+            ) {
+                return@withTransaction OperationResult.Error("Conta de débito selecionada não encontrada.")
+            }
+
             val existingEvents = vehicleDao.getVehicleEventsOnce()
             val candidate = VehicleEventEntity(
-                vehicleId = vehicleId,
+                vehicleId = vehicle.id,
                 costType = costType,
                 tripMode = tripMode,
                 description = description.trim(),
@@ -1064,6 +1132,7 @@ class FinanceRepository(
                     VehicleCostType.TOLL -> "cat_exp_toll"
                     else -> "cat_exp_vehicle_op"
                 }
+                ensureStructuralCategoryPresent(catId)
                 val tx = TransactionEntity(
                     title = description.trim(),
                     type = TransactionType.EXPENSE,
@@ -1075,7 +1144,7 @@ class FinanceRepository(
                     settlementDateMillis = eventDateMillis,
                     categoryId = catId,
                     accountId = accountId,
-                    vehicleId = vehicleId,
+                    vehicleId = vehicle.id,
                     vehicleCostType = costType
                 )
                 transactionDao.upsert(tx)
@@ -1113,6 +1182,7 @@ class FinanceRepository(
             logAudit("VEHICLE_EVENT", savedEvent.id, "CREATE", "${costType.name}: '${savedEvent.description}'.$overrideTag")
             OperationResult.Success(savedEvent, "Evento veicular registrado.")
         }
+        return notifyIfCommitted("VEHICLE_EVENT_CREATE", result)
     }
 
     suspend fun requestReimbursement(
@@ -1120,7 +1190,7 @@ class FinanceRepository(
         requestDateMillis: Long = System.currentTimeMillis(),
         manualPeriodOverride: Boolean = false
     ): OperationResult<ReimbursementEntity> {
-        return db.withTransaction {
+        val result = db.withTransaction {
             val item = reimbursementDao.getById(reimbursementId)
                 ?: return@withTransaction OperationResult.Error("Reembolso não encontrado.")
             val periods = periodDao.getPeriodsOnce()
@@ -1166,6 +1236,7 @@ class FinanceRepository(
             )
             OperationResult.Success(updated, "Reembolso marcado como solicitado.")
         }
+        return notifyIfCommitted("REIMBURSEMENT_REQUEST", result)
     }
 
     /**
@@ -1185,7 +1256,7 @@ class FinanceRepository(
         if (receivedAmountCents <= 0L) return OperationResult.Error("Informe um valor recebido positivo.")
         if (targetAccountId.isBlank()) return OperationResult.Error("Selecione a conta de recebimento.")
 
-        return db.withTransaction {
+        val result = db.withTransaction {
             val item = reimbursementDao.getById(reimbursementId)
                 ?: return@withTransaction OperationResult.Error("Reembolso não encontrado.")
             val remainingDue = (item.amountDueCents - item.amountReceivedCents).coerceAtLeast(0L)
@@ -1206,6 +1277,13 @@ class FinanceRepository(
                     reason = guard.reason
                 )
             }
+            if (accountDao.getActiveAccountsOnce().none { it.id == targetAccountId }) {
+                return@withTransaction OperationResult.Error("Conta de recebimento não encontrada.")
+            }
+            if (vehicleDao.getVehiclesOnce().none { it.id == item.vehicleId }) {
+                return@withTransaction OperationResult.Error("Veículo vinculado ao reembolso não encontrado.")
+            }
+            ensureStructuralCategoryPresent("cat_inc_reimb")
 
             val now = System.currentTimeMillis()
             val appliedAmountCents = receivedAmountCents.coerceAtMost(remainingDue)
@@ -1272,6 +1350,7 @@ class FinanceRepository(
             )
             OperationResult.Success(updated, "Reembolso recebido e lançado no fluxo de caixa.")
         }
+        return notifyIfCommitted("REIMBURSEMENT_RECEIVE", result)
     }
 
     fun observePeriodAuditLogs(periodKey: String): Flow<List<AuditLogEntity>> =
@@ -1292,7 +1371,7 @@ class FinanceRepository(
         if (FinancialRulesEngine.parsePeriodKey(periodKey) == null) {
             return OperationResult.Error("Competência inválida: $periodKey.")
         }
-        return db.withTransaction {
+        val result = db.withTransaction {
             val existingPeriods = periodDao.getPeriodsOnce()
             val previousStatus = existingPeriods.firstOrNull { it.periodKey == periodKey }?.status ?: PeriodStatus.OPEN
             if (previousStatus == targetStatus) {
@@ -1351,6 +1430,7 @@ class FinanceRepository(
             }
             OperationResult.Success(period, msg)
         }
+        return notifyIfCommitted("PERIOD_STATUS_CHANGE", result)
     }
 
     suspend fun reopenPeriod(
@@ -1365,7 +1445,7 @@ class FinanceRepository(
         if (FinancialRulesEngine.parsePeriodKey(periodKey) == null) {
             return OperationResult.Error("Competência inválida: $periodKey.")
         }
-        return db.withTransaction {
+        val result = db.withTransaction {
             val existingPeriods = periodDao.getPeriodsOnce()
             val previousStatus = existingPeriods.firstOrNull { it.periodKey == periodKey }?.status ?: PeriodStatus.OPEN
             if (previousStatus == PeriodStatus.OPEN) {
@@ -1395,6 +1475,7 @@ class FinanceRepository(
                 "Período ${CurrencyFormatter.formatMonthLabel(periodKey)} reaberto e registrado na auditoria."
             )
         }
+        return notifyIfCommitted("PERIOD_REOPEN", result)
     }
 
     suspend fun updatePeriodStatus(
@@ -1462,7 +1543,8 @@ class FinanceRepository(
      * and remove all demo data in one tap.
      */
     suspend fun loadExplicitDemoDataset() {
-        clearDemoDataset()
+        db.withTransaction {
+        clearDemoDatasetInternal()
         val now = System.currentTimeMillis()
         val day = 24L * 60L * 60L * 1000L
 
@@ -1786,15 +1868,199 @@ class FinanceRepository(
         )
 
         logAudit("DEMO", "DATASET", "LOAD", "Conjunto demonstrativo carregado explicitamente pelo usuário.")
+        }
+        onDataCommitted("DEMO_DATASET_LOADED")
     }
 
     suspend fun clearDemoDataset() {
+        db.withTransaction {
+            clearDemoDatasetInternal()
+        }
+        onDataCommitted("DEMO_DATASET_CLEARED")
+    }
+
+    private suspend fun clearDemoDatasetInternal() {
+        val now = System.currentTimeMillis()
+        val allAccounts = accountDao.getAllOnce()
+        val allVehicles = vehicleDao.getVehiclesOnce()
+        val allEvents = vehicleDao.getVehicleEventsOnce()
+        val allReimbursements = reimbursementDao.getAllOnce()
+        val allTransactions = transactionDao.getAllOnce()
+
+        val demoAccountsById = allAccounts.filter { it.isDemoData }.associateBy { it.id }
+        val demoVehiclesById = allVehicles.filter { it.isDemoData }.associateBy { it.id }
+        val demoEventsById = allEvents.filter { it.isDemoData }.associateBy { it.id }
+        val demoReimbsById = allReimbursements.filter { it.isDemoData }.associateBy { it.id }
+        val demoTxIds = allTransactions.filter { it.isDemoData }.mapTo(HashSet()) { it.id }
+
+        val realTransactions = allTransactions.filter { !it.isDemoData }
+        val realEvents = allEvents.filter { !it.isDemoData }
+        val realReimbursements = allReimbursements.filter { !it.isDemoData }
+        val realTxIds = realTransactions.mapTo(HashSet()) { it.id }
+
+        // Preserve referential integrity if any user-created real record references a Demo parent
+        // (e.g., an income registered into demo_acc_checking, a vehicle event on demo_veh_01,
+        // or a receipt registered against demo_reimb_01).
+        val neededDemoAccountIds = realTransactions
+            .flatMap { listOfNotNull(it.accountId, it.destinationAccountId) }
+            .filter { it in demoAccountsById }
+            .toSet()
+
+        val neededDemoReimbIds = realTransactions
+            .mapNotNull { it.reimbursementId }
+            .filter { it in demoReimbsById }
+            .toSet()
+
+        val neededDemoEventIds = (
+            realReimbursements.map { it.vehicleEventId } +
+                neededDemoReimbIds.mapNotNull { demoReimbsById[it]?.vehicleEventId }
+            )
+            .filter { it in demoEventsById }
+            .toSet()
+
+        val neededDemoVehicleIds = (
+            realTransactions.mapNotNull { it.vehicleId } +
+                realEvents.map { it.vehicleId } +
+                realReimbursements.map { it.vehicleId } +
+                neededDemoEventIds.mapNotNull { demoEventsById[it]?.vehicleId } +
+                neededDemoReimbIds.mapNotNull { demoReimbsById[it]?.vehicleId }
+            )
+            .filter { it in demoVehiclesById }
+            .toSet()
+
+        val accountIdRemap = linkedMapOf<String, String>()
+        neededDemoAccountIds.forEach { demoId ->
+            val demoAcc = demoAccountsById[demoId] ?: return@forEach
+            val cleanName = demoAcc.name.removeSuffix(" [DEMO]").trim().ifBlank { demoAcc.name }
+            val preserved = demoAcc.copy(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                initialBalanceCents = 0L,
+                isDemoData = false,
+                updatedAtMillis = now
+            )
+            accountDao.upsert(preserved)
+            accountIdRemap[demoId] = preserved.id
+        }
+
+        val vehicleIdRemap = linkedMapOf<String, String>()
+        neededDemoVehicleIds.forEach { demoId ->
+            val demoVeh = demoVehiclesById[demoId] ?: return@forEach
+            val cleanName = demoVeh.name.removeSuffix(" [DEMO]").trim().ifBlank { demoVeh.name }
+            val preserved = demoVeh.copy(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                externalVehicleId = null,
+                isDemoData = false,
+                updatedAtMillis = now
+            )
+            vehicleDao.upsertVehicle(preserved)
+            vehicleIdRemap[demoId] = preserved.id
+        }
+
+        val eventIdRemap = linkedMapOf<String, String>()
+        neededDemoEventIds.forEach { demoId ->
+            val demoEv = demoEventsById[demoId] ?: return@forEach
+            val mappedVehId = vehicleIdRemap[demoEv.vehicleId] ?: demoEv.vehicleId
+            val safeLinkedTxId = demoEv.linkedTransactionId?.takeIf { it in realTxIds }
+            val preserved = demoEv.copy(
+                id = UUID.randomUUID().toString(),
+                vehicleId = mappedVehId,
+                linkedTransactionId = safeLinkedTxId,
+                isDemoData = false
+            )
+            vehicleDao.upsertEvent(preserved)
+            eventIdRemap[demoId] = preserved.id
+        }
+
+        val reimbIdRemap = linkedMapOf<String, String>()
+        neededDemoReimbIds.forEach { demoId ->
+            val demoReimb = demoReimbsById[demoId] ?: return@forEach
+            val mappedVehId = vehicleIdRemap[demoReimb.vehicleId] ?: demoReimb.vehicleId
+            val mappedEvId = eventIdRemap[demoReimb.vehicleEventId] ?: demoReimb.vehicleEventId
+            val safeLinkedTxId = demoReimb.linkedCashFlowTransactionId?.takeIf { it in realTxIds }
+            val preserved = demoReimb.copy(
+                id = UUID.randomUUID().toString(),
+                vehicleId = mappedVehId,
+                vehicleEventId = mappedEvId,
+                linkedCashFlowTransactionId = safeLinkedTxId,
+                isDemoData = false,
+                updatedAtMillis = now
+            )
+            reimbursementDao.upsert(preserved)
+            reimbIdRemap[demoId] = preserved.id
+        }
+
+        realTransactions.forEach { tx ->
+            val newAcc = accountIdRemap[tx.accountId] ?: tx.accountId
+            val newDest = tx.destinationAccountId?.let { accountIdRemap[it] ?: it }
+            val newVeh = tx.vehicleId?.let { vehicleIdRemap[it] ?: it }
+            val newReimb = tx.reimbursementId?.let { reimbIdRemap[it] ?: it }
+            if (newAcc != tx.accountId ||
+                newDest != tx.destinationAccountId ||
+                newVeh != tx.vehicleId ||
+                newReimb != tx.reimbursementId
+            ) {
+                transactionDao.upsert(
+                    tx.copy(
+                        accountId = newAcc,
+                        destinationAccountId = newDest,
+                        vehicleId = newVeh,
+                        reimbursementId = newReimb,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+
+        realEvents.forEach { ev ->
+            val newVeh = vehicleIdRemap[ev.vehicleId] ?: ev.vehicleId
+            val newLinkedTx = if (ev.linkedTransactionId in demoTxIds) null else ev.linkedTransactionId
+            if (newVeh != ev.vehicleId || newLinkedTx != ev.linkedTransactionId) {
+                vehicleDao.upsertEvent(
+                    ev.copy(
+                        vehicleId = newVeh,
+                        linkedTransactionId = newLinkedTx
+                    )
+                )
+            }
+        }
+
+        realReimbursements.forEach { reimb ->
+            val newVeh = vehicleIdRemap[reimb.vehicleId] ?: reimb.vehicleId
+            val newEv = eventIdRemap[reimb.vehicleEventId] ?: reimb.vehicleEventId
+            val newLinkedTx = if (reimb.linkedCashFlowTransactionId in demoTxIds) null else reimb.linkedCashFlowTransactionId
+            if (newVeh != reimb.vehicleId ||
+                newEv != reimb.vehicleEventId ||
+                newLinkedTx != reimb.linkedCashFlowTransactionId
+            ) {
+                reimbursementDao.upsert(
+                    reimb.copy(
+                        vehicleId = newVeh,
+                        vehicleEventId = newEv,
+                        linkedCashFlowTransactionId = newLinkedTx,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+
         reimbursementDao.deleteDemoReimbursements()
         vehicleDao.deleteDemoVehicleEvents()
         vehicleDao.deleteDemoVehicles()
         transactionDao.deleteDemoTransactions()
         accountDao.deleteDemoAccounts()
         logAudit("DEMO", "DATASET", "CLEAR", "Todos os dados demonstrativos foram removidos.")
+    }
+
+    private fun <T> notifyIfCommitted(
+        reason: String,
+        result: OperationResult<T>
+    ): OperationResult<T> {
+        if (result is OperationResult.Success) {
+            onDataCommitted(reason)
+        }
+        return result
     }
 
     private suspend fun logAudit(

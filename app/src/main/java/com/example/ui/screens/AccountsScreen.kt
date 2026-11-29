@@ -103,7 +103,7 @@ fun AccountsScreen(
                 .widthIn(max = 760.dp)
                 .testTag("accounts_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Row(
@@ -625,10 +625,19 @@ private fun CreditCardSteelPlate(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                EngravedLabel(text = card.institution.uppercase(), style = MaterialTheme.typography.labelSmall)
-                EngravedText(text = card.name, style = MaterialTheme.typography.titleLarge)
+            Column(modifier = Modifier.weight(1f)) {
+                EngravedLabel(
+                    text = card.institution.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    autoSize = true
+                )
+                EngravedText(
+                    text = card.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    autoSize = true
+                )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             DebossedWellBox(
                 cornerRadius = 9.dp,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)

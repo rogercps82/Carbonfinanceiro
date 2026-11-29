@@ -251,6 +251,7 @@ fun EvolutionComparisonSection(
                 icon = Icons.Default.EventRepeat,
                 modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 EvolutionWindowMonths.entries.forEach { win ->
                     MetallicFilterChip(
@@ -1362,6 +1363,7 @@ fun AnnualConsolidatedSection(
                 modifier = Modifier.weight(1f)
             )
             if (annual.isPartialCurrentYear) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .clip(asymmetricChamferShape(5.dp))
@@ -1372,7 +1374,8 @@ fun AnnualConsolidatedSection(
                     EngravedLabel(
                         text = "ANO EM ANDAMENTO",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.warningAmber
+                        color = colors.warningAmber,
+                        autoSize = true
                     )
                 }
             }
@@ -1618,6 +1621,7 @@ fun YearComparisonSection(
                 modifier = Modifier.weight(1f)
             )
             if (comparison.isPartialComparison) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .clip(asymmetricChamferShape(5.dp))
@@ -1628,7 +1632,8 @@ fun YearComparisonSection(
                     EngravedLabel(
                         text = if (comparison.hasFutureYear) "ANO FUTURO / PARCIAL" else "ANO EM ANDAMENTO",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.warningAmber
+                        color = colors.warningAmber,
+                        autoSize = true
                     )
                 }
             }

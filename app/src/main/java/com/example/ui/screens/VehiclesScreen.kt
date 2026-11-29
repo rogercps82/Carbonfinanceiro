@@ -141,7 +141,7 @@ fun VehiclesScreen(
                 .widthIn(max = 760.dp)
                 .testTag("vehicles_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 Row(
@@ -272,7 +272,7 @@ fun VehiclesScreen(
             // Registered vehicles strip
             if (state.vehicles.isNotEmpty()) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         state.vehicles.forEach { v ->
                             MetallicSteelCard(
                                 cornerRadius = 16.dp,
@@ -291,9 +291,9 @@ fun VehiclesScreen(
                                             imageVector = Icons.Default.DirectionsCar,
                                             contentDescription = null,
                                             tint = colors.steelHighlight,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(21.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Column {
                                             EngravedText(text = v.name, style = MaterialTheme.typography.titleMedium)
                                             EngravedLabel(
@@ -389,7 +389,7 @@ fun VehiclesScreen(
                 ) { tab ->
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (tab == VehicleSectionTab.OPERATIONAL) {
                             // WORK vs PERSONAL & Cost Type Breakdown Card
@@ -672,9 +672,13 @@ private fun VehicleEventPlate(event: VehicleEventEntity) {
                     tint = colors.steelHighlight,
                     modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    EngravedText(text = event.description, style = MaterialTheme.typography.titleMedium)
+                    EngravedText(
+                        text = event.description,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2
+                    )
                     val modeTag = if (event.tripMode == TripMode.WORK) "Modo Trabalho" else "Modo Pessoal"
                     val extra = buildString {
                         append(event.costType.name)
@@ -775,7 +779,11 @@ private fun ReimbursementPlate(
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                EngravedText(text = item.description, style = MaterialTheme.typography.titleMedium)
+                EngravedText(
+                    text = item.description,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 EngravedLabel(
                     text = detailText,

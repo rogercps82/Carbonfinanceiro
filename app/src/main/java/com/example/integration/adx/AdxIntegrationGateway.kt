@@ -117,10 +117,11 @@ class AdxIntegrationGateway(
 
         val existingEvents = vehicleDao.getVehicleEventsOnce().toMutableList()
         val existingPeriods = periodDao.getPeriodsOnce()
-        val existingVehicles = vehicleDao.getVehiclesOnce()
+        val existingVehicles = vehicleDao.getVehiclesOnce().toMutableList()
 
         val itemReceipts = mutableListOf<AdxItemReceipt>()
         val conflicts = mutableListOf<AdxConflict>()
+        val pendingVehicleWrites = linkedMapOf<String, com.example.data.local.VehicleEntity>()
         val pendingWrites = mutableListOf<Pair<VehicleEventEntity, AdxImportLogEntity>>()
         var accepted = 0
         var skippedDuplicates = 0
@@ -170,9 +171,26 @@ class AdxIntegrationGateway(
             }
 
             // 3. Map vehicle & construct candidate event for anti-duplication inspection
-            val mappedVehicleId = existingVehicles.firstOrNull {
+            val existingMatchedVehicle = existingVehicles.firstOrNull {
                 it.externalVehicleId == item.externalVehicleId || it.id == item.externalVehicleId
-            }?.id ?: existingVehicles.firstOrNull()?.id ?: item.externalVehicleId
+            } ?: existingVehicles.firstOrNull()
+            val mappedVehicleId = if (existingMatchedVehicle != null) {
+                existingMatchedVehicle.id
+            } else {
+                val safeVehicleId = item.externalVehicleId.ifBlank { "veh_adx_default" }
+                if (!dryRun && safeVehicleId !in pendingVehicleWrites) {
+                    val createdVehicle = com.example.data.local.VehicleEntity(
+                        id = safeVehicleId,
+                        name = "Veículo ADX ($safeVehicleId)",
+                        plate = "",
+                        externalVehicleId = item.externalVehicleId.ifBlank { null },
+                        updatedAtMillis = now
+                    )
+                    pendingVehicleWrites[safeVehicleId] = createdVehicle
+                    existingVehicles.add(createdVehicle)
+                }
+                safeVehicleId
+            }
 
             val candidate = item.toCandidateEvent(mappedVehicleId)
             val dupCheck = FinancialRulesEngine.checkVehicleEventDuplicate(candidate, existingEvents)
@@ -248,6 +266,9 @@ class AdxIntegrationGateway(
         }
 
         if (!dryRun && !blockedByAtomicMode) {
+            pendingVehicleWrites.values.forEach { vehicle ->
+                vehicleDao.upsertVehicle(vehicle)
+            }
             pendingWrites.forEach { (event, log) ->
                 vehicleDao.upsertEvent(event)
                 adxImportDao.insert(log)

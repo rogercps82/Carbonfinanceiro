@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -68,8 +70,11 @@ import com.example.domain.model.MonthlyEvolutionPoint
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sin
 
 // =================================================================================================
 // AUTOVEX 2.0 SHARED DIGITAL INSTRUMENT CLUSTER PRIMITIVES
@@ -183,7 +188,224 @@ internal fun DrawScope.drawAutovexLuminousLine(
 }
 
 /**
- * Draws clean, discreet executive chart point markers with a hairline drop-guide on selection.
+ * Darkens a color smoothly for 3D extruded side walls and recessed bevels.
+ */
+internal fun Color.darkenMetallic(factor: Float): Color {
+    val keep = (1f - factor).coerceIn(0f, 1f)
+    return Color(
+        red = (red * keep).coerceIn(0f, 1f),
+        green = (green * keep).coerceIn(0f, 1f),
+        blue = (blue * keep).coerceIn(0f, 1f),
+        alpha = alpha
+    )
+}
+
+/**
+ * Lightens a color smoothly for top perspective caps and brushed-steel specular bevels.
+ */
+internal fun Color.lightenMetallic(factor: Float): Color {
+    val lift = factor.coerceIn(0f, 1f)
+    return Color(
+        red = (red + (1f - red) * lift).coerceIn(0f, 1f),
+        green = (green + (1f - green) * lift).coerceIn(0f, 1f),
+        blue = (blue + (1f - blue) * lift).coerceIn(0f, 1f),
+        alpha = alpha
+    )
+}
+
+/**
+ * Draws a subtle 3D perspective floor shelf along a bar chart baseline to anchor 3D columns.
+ */
+internal fun DrawScope.draw3DChartFloorPlane(
+    chartBottom: Float,
+    depthY: Float,
+    chartLeft: Float = 0f,
+    chartRight: Float = size.width
+) {
+    val shelfTop = chartBottom - depthY
+    val floorPath = Path().apply {
+        moveTo(chartLeft + depthY * 0.7f, shelfTop)
+        lineTo(chartRight, shelfTop)
+        lineTo(chartRight, chartBottom + 2.dp.toPx())
+        lineTo(chartLeft, chartBottom + 2.dp.toPx())
+        close()
+    }
+    drawPath(
+        path = floorPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0xFF141923), Color(0xFF0C1017)),
+            startY = shelfTop,
+            endY = chartBottom + 2.dp.toPx()
+        )
+    )
+    drawLine(
+        color = Color(0x2E8894A8),
+        start = Offset(chartLeft, chartBottom),
+        end = Offset(chartRight, chartBottom),
+        strokeWidth = 0.9.dp.toPx()
+    )
+}
+
+/**
+ * Draws a true 3D extruded brushed-steel prism column with cast floor shadow, right shaded wall,
+ * illuminated top perspective cap, directional metallic front face, and crisp machined bevels.
+ * Zero neon halos or artificial outer glow.
+ */
+internal fun DrawScope.draw3DMetallicColumn(
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    baseColor: Color,
+    depthX: Float,
+    depthY: Float,
+    isHighlighted: Boolean = false
+) {
+    if (width <= 0.5f || height <= 0.5f) return
+
+    val right = left + width
+    val bottom = top + height
+    val dx = depthX.coerceAtLeast(2.dp.toPx())
+    val dy = depthY.coerceAtLeast(1.5.dp.toPx())
+
+    // 1. Soft grounded floor cast shadow
+    val shadowPath = Path().apply {
+        moveTo(left + 1.dp.toPx(), bottom)
+        lineTo(right + dx + 2.dp.toPx(), bottom - dy * 0.45f)
+        lineTo(right + dx + 3.dp.toPx(), bottom + 2.dp.toPx())
+        lineTo(left + 2.dp.toPx(), bottom + 2.dp.toPx())
+        close()
+    }
+    drawPath(path = shadowPath, color = Color(0x52020408))
+
+    // 2. Right 3D extruded shaded metallic wall
+    val rightWallPath = Path().apply {
+        moveTo(right, top)
+        lineTo(right + dx, top - dy)
+        lineTo(right + dx, bottom - dy)
+        lineTo(right, bottom)
+        close()
+    }
+    drawPath(
+        path = rightWallPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                baseColor.darkenMetallic(0.38f),
+                baseColor.darkenMetallic(0.64f)
+            ),
+            startY = top - dy,
+            endY = bottom
+        )
+    )
+
+    // 3. Top 3D perspective cap (catching directional overhead steel light)
+    val topCapPath = Path().apply {
+        moveTo(left, top)
+        lineTo(left + dx, top - dy)
+        lineTo(right + dx, top - dy)
+        lineTo(right, top)
+        close()
+    }
+    drawPath(
+        path = topCapPath,
+        brush = Brush.linearGradient(
+            colors = listOf(
+                baseColor.lightenMetallic(if (isHighlighted) 0.42f else 0.34f),
+                baseColor.lightenMetallic(0.14f)
+            ),
+            start = Offset(left, top - dy),
+            end = Offset(right + dx, top)
+        )
+    )
+
+    // 4. Front brushed-metal face with vertical light falloff
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                baseColor.lightenMetallic(if (isHighlighted) 0.14f else 0.08f),
+                baseColor,
+                baseColor.darkenMetallic(0.34f)
+            ),
+            startY = top,
+            endY = bottom
+        ),
+        topLeft = Offset(left, top),
+        size = Size(width, height)
+    )
+
+    // 5. Machined metallic edge bevels (crisp top-front ridge + vertical corner crease)
+    drawLine(
+        color = Color(if (isHighlighted) 0x7AFFFFFF else 0x52FFFFFF),
+        start = Offset(left, top + 0.5f),
+        end = Offset(right, top + 0.5f),
+        strokeWidth = 0.9.dp.toPx()
+    )
+    drawLine(
+        color = Color(0x28FFFFFF),
+        start = Offset(left + 0.5f, top),
+        end = Offset(left + 0.5f, bottom),
+        strokeWidth = 0.75.dp.toPx()
+    )
+    drawLine(
+        color = Color(0x5A030508),
+        start = Offset(right, top),
+        end = Offset(right, bottom),
+        strokeWidth = 0.8.dp.toPx()
+    )
+    if (isHighlighted) {
+        drawPath(
+            path = topCapPath,
+            color = Color(0x66FFFFFF),
+            style = Stroke(width = 0.85.dp.toPx())
+        )
+    }
+}
+
+/**
+ * Builds an elliptical annular sector path for true 3D tilted extruded donut / pie rings.
+ */
+internal fun buildEllipticalAnnularSectorPath(
+    cx: Float,
+    cy: Float,
+    outerRx: Float,
+    outerRy: Float,
+    innerRx: Float,
+    innerRy: Float,
+    startAngleDeg: Float,
+    sweepAngleDeg: Float
+): Path {
+    val startRad = startAngleDeg * (PI / 180.0)
+    val endRad = (startAngleDeg + sweepAngleDeg) * (PI / 180.0)
+    val outerRect = Rect(cx - outerRx, cy - outerRy, cx + outerRx, cy + outerRy)
+    val innerRect = Rect(cx - innerRx, cy - innerRy, cx + innerRx, cy + innerRy)
+
+    return Path().apply {
+        moveTo(
+            cx + (outerRx * cos(startRad)).toFloat(),
+            cy + (outerRy * sin(startRad)).toFloat()
+        )
+        arcTo(
+            rect = outerRect,
+            startAngleDegrees = startAngleDeg,
+            sweepAngleDegrees = sweepAngleDeg,
+            forceMoveTo = false
+        )
+        lineTo(
+            cx + (innerRx * cos(endRad)).toFloat(),
+            cy + (innerRy * sin(endRad)).toFloat()
+        )
+        arcTo(
+            rect = innerRect,
+            startAngleDegrees = startAngleDeg + sweepAngleDeg,
+            sweepAngleDegrees = -sweepAngleDeg,
+            forceMoveTo = false
+        )
+        close()
+    }
+}
+
+/**
+ * Draws clean, discreet 3D machined metallic chart point markers with a hairline drop-guide on selection.
  */
 internal fun DrawScope.drawAutovexPointMarker(
     center: Offset,
@@ -199,17 +421,44 @@ internal fun DrawScope.drawAutovexPointMarker(
             strokeWidth = 1.dp.toPx(),
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
         )
+        // Grounded contact shadow under raised marker
+        drawCircle(
+            color = Color(0x66020408),
+            radius = 6.2.dp.toPx(),
+            center = Offset(center.x + 1.dp.toPx(), center.y + 1.5.dp.toPx())
+        )
         drawCircle(color = Color(0xFF10141B), radius = 6.dp.toPx(), center = center)
         drawCircle(
-            color = color.copy(alpha = 0.65f),
+            color = color.copy(alpha = 0.72f),
             radius = 6.dp.toPx(),
             center = center,
             style = Stroke(width = 1.2.dp.toPx())
         )
-        drawCircle(color = color, radius = 3.6.dp.toPx(), center = center)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(color.lightenMetallic(0.45f), color, color.darkenMetallic(0.35f)),
+                center = Offset(center.x - 1.2.dp.toPx(), center.y - 1.2.dp.toPx()),
+                radius = 4.2.dp.toPx()
+            ),
+            radius = 3.8.dp.toPx(),
+            center = center
+        )
     } else {
+        drawCircle(
+            color = Color(0x55020408),
+            radius = 3.8.dp.toPx(),
+            center = Offset(center.x + 0.7.dp.toPx(), center.y + 1.dp.toPx())
+        )
         drawCircle(color = Color(0xFF10141B), radius = 3.8.dp.toPx(), center = center)
-        drawCircle(color = color, radius = 2.5.dp.toPx(), center = center)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(color.lightenMetallic(0.38f), color, color.darkenMetallic(0.30f)),
+                center = Offset(center.x - 0.8.dp.toPx(), center.y - 0.8.dp.toPx()),
+                radius = 3.dp.toPx()
+            ),
+            radius = 2.6.dp.toPx(),
+            center = center
+        )
     }
 }
 
@@ -316,47 +565,133 @@ fun CategoryDonutChart3D(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
-                modifier = Modifier.size(138.dp),
+                modifier = Modifier.size(width = 148.dp, height = 138.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 18.dp.toPx()
-                    val inset = strokeWidth / 2f + 6.dp.toPx()
-                    val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val cx = size.width / 2f
+                    val extrusionDepth = 12.dp.toPx()
+                    val topCenterY = (size.height - extrusionDepth) / 2f + 1.dp.toPx()
+                    val outerRx = (size.width / 2f - 5.dp.toPx()).coerceAtLeast(24f)
+                    val outerRy = (outerRx * 0.68f).coerceAtMost((size.height - extrusionDepth) / 2f - 4.dp.toPx())
+                    val innerRx = outerRx * 0.57f
+                    val innerRy = outerRy * 0.57f
 
-                    // Subtle recessed track ring
-                    drawCircle(
-                        color = Color(0xFF1A202B),
-                        radius = arcSize.minDimension / 2f,
-                        center = center,
-                        style = Stroke(width = strokeWidth)
+                    // 1. Soft grounded elliptical cast shadow beneath the 3D ring
+                    drawOval(
+                        color = Color(0x46020408),
+                        topLeft = Offset(cx - outerRx + 2.dp.toPx(), topCenterY - outerRy + extrusionDepth + 4.dp.toPx()),
+                        size = Size(outerRx * 2f, outerRy * 2f)
+                    )
+                    drawOval(
+                        color = Color(0x28020408),
+                        topLeft = Offset(cx - outerRx - 1.dp.toPx(), topCenterY - outerRy + extrusionDepth + 6.dp.toPx()),
+                        size = Size(outerRx * 2f + 4.dp.toPx(), outerRy * 2f + 2.dp.toPx())
                     )
 
-                    // Clean, flat precision segments
-                    var startAngle = -90f
-                    for (item in items) {
-                        val sweep = (item.sharePercent / 100f) * 360f * animProgress.value
-                        val segColor = Color(item.colorHex)
-                        if (sweep > 1f) {
-                            val clampedSweep = (sweep - 2.0f).coerceAtLeast(1f)
-                            drawArc(
-                                color = segColor,
-                                startAngle = startAngle,
-                                sweepAngle = clampedSweep,
-                                useCenter = false,
-                                topLeft = Offset(inset, inset),
-                                size = arcSize,
-                                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                    // 2. Recessed dark metallic bed ring
+                    val bedPath = buildEllipticalAnnularSectorPath(
+                        cx = cx,
+                        cy = topCenterY + extrusionDepth,
+                        outerRx = outerRx,
+                        outerRy = outerRy,
+                        innerRx = innerRx,
+                        innerRy = innerRy,
+                        startAngleDeg = -90f,
+                        sweepAngleDeg = 359.5f
+                    )
+                    drawPath(path = bedPath, color = Color(0xFF121721))
+
+                    // Precompute active slices
+                    data class DonutSlice(val start: Float, val sweep: Float, val color: Color)
+                    val slices = buildList {
+                        var startAngle = -90f
+                        for (item in items) {
+                            val rawSweep = (item.sharePercent / 100f) * 360f * animProgress.value
+                            if (rawSweep > 1f) {
+                                val gap = if (items.size > 1) 2.2f else 0.5f
+                                val clamped = (rawSweep - gap).coerceAtLeast(1f).coerceAtMost(359.2f)
+                                add(DonutSlice(startAngle, clamped, Color(item.colorHex)))
+                            }
+                            startAngle += rawSweep
+                        }
+                    }
+
+                    // 3. Layered 3D cylinder extrusion walls (bottom to top)
+                    val extrusionSteps = 10
+                    for (step in extrusionSteps downTo 1) {
+                        val t = step.toFloat() / extrusionSteps.toFloat()
+                        val yOff = extrusionDepth * t
+                        val shadeFactor = 0.28f + 0.38f * t
+                        for (slice in slices) {
+                            val path = buildEllipticalAnnularSectorPath(
+                                cx = cx,
+                                cy = topCenterY + yOff,
+                                outerRx = outerRx,
+                                outerRy = outerRy,
+                                innerRx = innerRx,
+                                innerRy = innerRy,
+                                startAngleDeg = slice.start,
+                                sweepAngleDeg = slice.sweep
+                            )
+                            drawPath(
+                                path = path,
+                                color = slice.color.darkenMetallic(shadeFactor)
                             )
                         }
-                        startAngle += sweep
                     }
+
+                    // 4. Top illuminated brushed-steel ring faces + crisp bevel edges
+                    for (slice in slices) {
+                        val topPath = buildEllipticalAnnularSectorPath(
+                            cx = cx,
+                            cy = topCenterY,
+                            outerRx = outerRx,
+                            outerRy = outerRy,
+                            innerRx = innerRx,
+                            innerRy = innerRy,
+                            startAngleDeg = slice.start,
+                            sweepAngleDeg = slice.sweep
+                        )
+                        drawPath(
+                            path = topPath,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    slice.color.lightenMetallic(0.28f),
+                                    slice.color,
+                                    slice.color.darkenMetallic(0.18f)
+                                ),
+                                start = Offset(cx - outerRx, topCenterY - outerRy),
+                                end = Offset(cx + outerRx, topCenterY + outerRy)
+                            )
+                        )
+                        drawPath(
+                            path = topPath,
+                            color = Color(0x40FFFFFF),
+                            style = Stroke(width = 0.85.dp.toPx())
+                        )
+                    }
+
+                    // 5. Inner machined hub rim shadow & highlight for cylindrical depth perception
+                    drawOval(
+                        color = Color(0x66020408),
+                        topLeft = Offset(cx - innerRx, topCenterY - innerRy + 2.dp.toPx()),
+                        size = Size(innerRx * 2f, innerRy * 2f),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                    drawOval(
+                        color = Color(0x4D030508),
+                        topLeft = Offset(cx - innerRx, topCenterY - innerRy),
+                        size = Size(innerRx * 2f, innerRy * 2f),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
                 }
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 18.dp)
+                    modifier = Modifier
+                        .widthIn(max = 68.dp)
+                        .padding(bottom = 12.dp)
                 ) {
                     EngravedLabel(
                         text = "TOTAL",
@@ -415,7 +750,7 @@ fun CategoryDonutChart3D(
                             tone = FinancialTone.NEUTRAL,
                             textAlign = TextAlign.End,
                             autoSize = true,
-                            modifier = Modifier.width(36.dp)
+                            modifier = Modifier.width(38.dp)
                         )
                     }
                 }
@@ -655,7 +990,7 @@ private fun AnimatedExpenseClassBarRow(
                     color = colors.textSecondary,
                     textAlign = TextAlign.End,
                     autoSize = true,
-                    modifier = Modifier.width(34.dp)
+                    modifier = Modifier.width(38.dp)
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -668,39 +1003,132 @@ private fun AnimatedExpenseClassBarRow(
 
         Spacer(modifier = Modifier.height(7.dp))
 
-        // Clean Executive Recessed Horizontal Bar Track (zero neon halo, zero specular glare)
+        // 3D Machined Brushed-Steel Horizontal Bar inside Recessed Milled Track (zero neon)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(9.dp)
+                .height(13.dp)
         ) {
-            val corner = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+            val trackCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            // Recessed milled channel well
             drawRoundRect(
-                color = Color(0xFF1A202B),
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0E131C), Color(0xFF1A202C)),
+                    startY = 0f,
+                    endY = size.height
+                ),
                 size = size,
-                cornerRadius = corner
+                cornerRadius = trackCorner
+            )
+            // Inner milled top shadow and bottom catch-light
+            drawLine(
+                color = Color(0x88000000),
+                start = Offset(2.dp.toPx(), 0.7.dp.toPx()),
+                end = Offset(size.width - 2.dp.toPx(), 0.7.dp.toPx()),
+                strokeWidth = 1.dp.toPx()
+            )
+            drawLine(
+                color = Color(0x1EFFFFFF),
+                start = Offset(2.dp.toPx(), size.height - 0.5.dp.toPx()),
+                end = Offset(size.width - 2.dp.toPx(), size.height - 0.5.dp.toPx()),
+                strokeWidth = 0.75.dp.toPx()
             )
             // Subtle 25% / 50% / 75% reference ticks
             for (tick in 1..3) {
                 val tx = size.width * (tick / 4f)
                 drawLine(
-                    color = Color(0x228894A8),
-                    start = Offset(tx, 1.dp.toPx()),
-                    end = Offset(tx, size.height - 1.dp.toPx()),
+                    color = Color(0x268894A8),
+                    start = Offset(tx, 1.5.dp.toPx()),
+                    end = Offset(tx, size.height - 1.5.dp.toPx()),
                     strokeWidth = 0.75.dp.toPx()
                 )
             }
 
-            val barW = (size.width * animatedFraction).coerceAtLeast(8.dp.toPx())
+            val barW = (size.width * animatedFraction).coerceAtLeast(10.dp.toPx())
+            val insetY = 1.2.dp.toPx()
+            val barH = (size.height - insetY * 2f).coerceAtLeast(4f)
+            val bevelH = (barH * 0.28f).coerceAtLeast(1.8.dp.toPx())
+            val endCapW = (3.5.dp.toPx()).coerceAtMost(barW * 0.25f)
+            val frontEndX = (barW - endCapW).coerceAtLeast(2f)
+
+            // Grounded shadow beneath 3D horizontal ingot
             drawRoundRect(
+                color = Color(0x55020408),
+                topLeft = Offset(1.dp.toPx(), insetY + 1.4.dp.toPx()),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+
+            // Bottom shaded 3D bevel face
+            val bottomBevelPath = Path().apply {
+                moveTo(0f, insetY + barH - bevelH)
+                lineTo(frontEndX, insetY + barH - bevelH)
+                lineTo(barW, insetY + barH)
+                lineTo(0f, insetY + barH)
+                close()
+            }
+            drawPath(
+                path = bottomBevelPath,
+                color = barColor.darkenMetallic(0.55f)
+            )
+
+            // Main brushed-metal front face
+            drawRect(
                 brush = Brush.horizontalGradient(
                     colors = listOf(darkBarColor, barColor, brightBarColor),
                     startX = 0f,
-                    endX = barW
+                    endX = frontEndX.coerceAtLeast(1f)
                 ),
-                topLeft = Offset.Zero,
-                size = Size(barW, size.height),
-                cornerRadius = corner
+                topLeft = Offset(0f, insetY + bevelH),
+                size = Size(frontEndX, (barH - bevelH * 2f).coerceAtLeast(1f))
+            )
+
+            // Top illuminated 3D angled bevel face
+            val topBevelPath = Path().apply {
+                moveTo(0f, insetY)
+                lineTo(barW, insetY)
+                lineTo(frontEndX, insetY + bevelH)
+                lineTo(0f, insetY + bevelH)
+                close()
+            }
+            drawPath(
+                path = topBevelPath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        barColor.lightenMetallic(0.18f),
+                        barColor.lightenMetallic(0.40f)
+                    ),
+                    startX = 0f,
+                    endX = barW
+                )
+            )
+
+            // Right 3D beveled end-cap trapezoid
+            val rightCapPath = Path().apply {
+                moveTo(frontEndX, insetY + bevelH)
+                lineTo(barW, insetY)
+                lineTo(barW, insetY + barH)
+                lineTo(frontEndX, insetY + barH - bevelH)
+                close()
+            }
+            drawPath(
+                path = rightCapPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        barColor.darkenMetallic(0.28f),
+                        barColor.darkenMetallic(0.58f)
+                    ),
+                    startY = insetY,
+                    endY = insetY + barH
+                )
+            )
+
+            // Crisp top metallic specular hairline
+            drawLine(
+                color = Color(0x52FFFFFF),
+                start = Offset(0.5f, insetY + 0.4.dp.toPx()),
+                end = Offset(barW - 0.5f, insetY + 0.4.dp.toPx()),
+                strokeWidth = 0.8.dp.toPx()
             )
 
             // Discreet transition sheen on live update (strictly bounded endX >= startX)
@@ -710,19 +1138,18 @@ private fun AnimatedExpenseClassBarRow(
                 val startX = (sweepCenterX - sweepWidth / 2f).coerceIn(0f, barW)
                 val endX = (sweepCenterX + sweepWidth / 2f).coerceIn(startX, barW)
                 if (endX > startX + 2f) {
-                    drawRoundRect(
+                    drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color(0x24FFFFFF),
+                                Color(0x28FFFFFF),
                                 Color.Transparent
                             ),
                             startX = startX,
                             endX = endX
                         ),
-                        topLeft = Offset(startX, 0f),
-                        size = Size(endX - startX, size.height),
-                        cornerRadius = corner
+                        topLeft = Offset(startX, insetY),
+                        size = Size(endX - startX, barH)
                     )
                 }
             }
@@ -786,12 +1213,22 @@ fun MonthlyEvolutionBarChart3D(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .height(154.dp)
         ) {
-            val chartBottom = size.height - 6.dp.toPx()
-            val chartTop = 10.dp.toPx()
+            val chartBottom = size.height - 8.dp.toPx()
+            val chartTop = 12.dp.toPx()
             val usableHeight = (chartBottom - chartTop).coerceAtLeast(10f)
 
+            val groupWidth = size.width / points.size.coerceAtLeast(1)
+            val barWidth = (groupWidth * 0.24f).coerceIn(6.5.dp.toPx(), 16.dp.toPx())
+            val depthX = (barWidth * 0.36f).coerceIn(3.dp.toPx(), 6.dp.toPx())
+            val depthY = depthX * 0.65f
+            val pairGap = (depthX + 2.dp.toPx()).coerceAtMost(groupWidth * 0.18f)
+
+            draw3DChartFloorPlane(
+                chartBottom = chartBottom,
+                depthY = depthY + 2.dp.toPx()
+            )
             drawAutovexTechnicalGrid(
                 chartTop = chartTop,
                 chartBottom = chartBottom,
@@ -799,13 +1236,8 @@ fun MonthlyEvolutionBarChart3D(
                 verticalDivisions = points.size.coerceIn(2, 6)
             )
 
-            val groupWidth = size.width / points.size.coerceAtLeast(1)
-            val barWidth = (groupWidth * 0.28f).coerceIn(7.dp.toPx(), 18.dp.toPx())
-            val greenBase = Color(0xFF1F6E47)
-            val redBase = Color(0xFF8C2A34)
-
             points.forEachIndexed { idx, pt ->
-                val centerX = idx * groupWidth + groupWidth / 2f
+                val centerX = idx * groupWidth + groupWidth / 2f - depthX * 0.35f
                 val isLast = idx == points.lastIndex
 
                 if (isLast) {
@@ -817,39 +1249,39 @@ fun MonthlyEvolutionBarChart3D(
                     )
                 }
 
-                // Income bar (left - Executive Emerald Green)
+                // Income 3D column (left - Executive Emerald Green)
                 val incH = ((pt.incomeCents.toFloat() / maxVal.toFloat()) * usableHeight * animProgress.value)
-                    .coerceAtLeast(if (pt.incomeCents > 0L) 4.dp.toPx() else 0f)
+                    .coerceAtLeast(if (pt.incomeCents > 0L) 5.dp.toPx() else 0f)
                 if (incH > 0f) {
-                    val leftX = centerX - barWidth - 2.dp.toPx()
+                    val leftX = centerX - barWidth - pairGap * 0.5f
                     val topY = chartBottom - incH
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(colors.incomeGreen, greenBase),
-                            startY = topY,
-                            endY = chartBottom
-                        ),
-                        topLeft = Offset(leftX, topY),
-                        size = Size(barWidth, incH),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                    draw3DMetallicColumn(
+                        left = leftX,
+                        top = topY,
+                        width = barWidth,
+                        height = incH,
+                        baseColor = colors.incomeGreen,
+                        depthX = depthX,
+                        depthY = depthY,
+                        isHighlighted = isLast
                     )
                 }
 
-                // Expense bar (right - Executive Crimson Red)
+                // Expense 3D column (right - Executive Crimson Red)
                 val expH = ((pt.expenseCents.toFloat() / maxVal.toFloat()) * usableHeight * animProgress.value)
-                    .coerceAtLeast(if (pt.expenseCents > 0L) 4.dp.toPx() else 0f)
+                    .coerceAtLeast(if (pt.expenseCents > 0L) 5.dp.toPx() else 0f)
                 if (expH > 0f) {
-                    val rightX = centerX + 2.dp.toPx()
+                    val rightX = centerX + pairGap * 0.5f
                     val topY = chartBottom - expH
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(colors.expenseRed, redBase),
-                            startY = topY,
-                            endY = chartBottom
-                        ),
-                        topLeft = Offset(rightX, topY),
-                        size = Size(barWidth, expH),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                    draw3DMetallicColumn(
+                        left = rightX,
+                        top = topY,
+                        width = barWidth,
+                        height = expH,
+                        baseColor = colors.expenseRed,
+                        depthX = depthX,
+                        depthY = depthY,
+                        isHighlighted = isLast
                     )
                 }
             }
@@ -857,15 +1289,16 @@ fun MonthlyEvolutionBarChart3D(
 
         Spacer(modifier = Modifier.height(4.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceAround
+            modifier = Modifier.fillMaxWidth()
         ) {
             points.forEachIndexed { idx, pt ->
                 EngravedLabel(
                     text = pt.monthLabel.substringBefore("/"),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (idx == points.lastIndex) colors.textPrimary else colors.textMuted,
-                    autoSize = true
+                    textAlign = TextAlign.Center,
+                    autoSize = true,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
