@@ -1,13 +1,15 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,20 +29,17 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
@@ -49,25 +48,30 @@ import com.example.domain.model.AuditLogFormatter
 import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.PeriodStatus
 import com.example.ui.components.AnimatedEngravedCurrency
+import com.example.ui.components.AnimatedEngravedValue
 import com.example.ui.components.CompetenceSelectorPlate
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.EngravedText
 import com.example.ui.components.FinancialTone
-import com.example.ui.components.JustifiedEngravedCurrency
 import com.example.ui.components.JustifiedKeyValueRow
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
+import com.example.ui.components.MetallicGaugeBar3D
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.PeriodConferenceDialog
 import com.example.ui.components.ReopenPeriodDialog
 import com.example.ui.components.SteelAccent
-import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericKpiStyle
 import com.example.ui.viewmodel.FinanceUiState
+
+private enum class AccountsSubTab(val label: String) {
+    WALLET("Contas & Cartões"),
+    CLOSING("Fechamento")
+}
 
 @Composable
 fun AccountsScreen(
@@ -90,6 +94,7 @@ fun AccountsScreen(
     val closingSnapshot = state.selectedPeriodClosingSnapshot
     val divergence = state.selectedPeriodDivergence
 
+    var selectedSubTab by rememberSaveable { mutableStateOf(AccountsSubTab.WALLET) }
     var pendingConferenceTarget by remember { mutableStateOf<PeriodStatus?>(null) }
     var showReopenDialog by remember { mutableStateOf(false) }
 
@@ -102,7 +107,7 @@ fun AccountsScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
                 .testTag("accounts_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -120,7 +125,7 @@ fun AccountsScreen(
                         )
                         EngravedText(
                             text = "Contas & Cartões",
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.headlineMedium,
                             autoSize = true
                         )
                     }
@@ -135,96 +140,138 @@ fun AccountsScreen(
                 }
             }
 
-            // Bank Accounts Section
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("accounts_subtabs_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    AccountsSubTab.entries.forEach { tab ->
+                        MetallicFilterChip(
+                            label = tab.label,
+                            selected = selectedSubTab == tab,
+                            accentColor = if (tab == AccountsSubTab.CLOSING && divergence?.hasDivergence == true) {
+                                colors.warningAmber
+                            } else {
+                                colors.incomeGreen
+                            },
+                            onClick = { selectedSubTab = tab },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("accounts_subtab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            if (selectedSubTab == AccountsSubTab.WALLET) {
+                // Credit Cards Section
+                item {
                     SectionPlateHeader(
-                        title = "Contas Bancárias & Liquidez",
-                        subtitle = "${bankAccounts.size} ativa(s)",
-                        icon = Icons.Default.AccountBalance,
-                        modifier = Modifier.weight(1f)
+                        title = "Cartões de Crédito & Faturas",
+                        subtitle = "Limites disponíveis e faturas abertas",
+                        icon = Icons.Default.CreditCard
                     )
-                    if (bankAccounts.size >= 2) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        MetallicButton(
-                            text = "Transferir",
-                            icon = Icons.AutoMirrored.Filled.CompareArrows,
-                            onClick = onOpenTransfer,
-                            modifier = Modifier.testTag("accounts_transfer_button")
-                        )
+                }
+
+                if (creditCards.isEmpty()) {
+                    item {
+                        MetallicSteelCard(contentPadding = PaddingValues(16.dp)) {
+                            EngravedLabel(
+                                text = "Nenhum cartão de crédito cadastrado. Cadastre um cartão em 'Nova Conta' selecionando o tipo Cartão de Crédito.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 3
+                            )
+                        }
+                    }
+                } else {
+                    items(creditCards, key = { it.id }) { card ->
+                        val spent = state.accountBalances[card.id] ?: 0L
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(320, easing = FastOutSlowInEasing),
+                                placementSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
+                                fadeOutSpec = tween(240, easing = FastOutSlowInEasing)
+                            )
+                        ) {
+                            CreditCardSteelPlate(card = card, invoiceSpentCents = spent)
+                        }
                     }
                 }
-            }
 
-            if (bankAccounts.isEmpty()) {
+                // Bank Accounts Section
                 item {
-                    MetallicSteelCard(contentPadding = PaddingValues(18.dp)) {
-                        EngravedLabel(
-                            text = "Nenhuma conta bancária cadastrada. Toque em 'Nova Conta' para iniciar seu controle patrimonial.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 3
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionPlateHeader(
+                            title = "Contas Bancárias & Liquidez",
+                            subtitle = "${bankAccounts.size} ativa(s)",
+                            icon = Icons.Default.AccountBalance,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (bankAccounts.size >= 2) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            MetallicButton(
+                                text = "Transferir",
+                                icon = Icons.AutoMirrored.Filled.CompareArrows,
+                                onClick = onOpenTransfer,
+                                modifier = Modifier.testTag("accounts_transfer_button")
+                            )
+                        }
+                    }
+                }
+
+                if (bankAccounts.isEmpty()) {
+                    item {
+                        MetallicSteelCard(contentPadding = PaddingValues(16.dp)) {
+                            EngravedLabel(
+                                text = "Nenhuma conta bancária cadastrada. Toque em 'Nova Conta' para iniciar seu controle patrimonial.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 3
+                            )
+                        }
+                    }
+                } else {
+                    items(bankAccounts, key = { it.id }) { acc ->
+                        val bal = state.accountBalances[acc.id] ?: acc.initialBalanceCents
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(320, easing = FastOutSlowInEasing),
+                                placementSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
+                                fadeOutSpec = tween(240, easing = FastOutSlowInEasing)
+                            )
+                        ) {
+                            BankAccountPlate(account = acc, balanceCents = bal)
+                        }
                     }
                 }
             } else {
-                items(bankAccounts, key = { it.id }) { acc ->
-                    val bal = state.accountBalances[acc.id] ?: acc.initialBalanceCents
-                    BankAccountPlate(account = acc, balanceCents = bal)
-                }
-            }
-
-            // Credit Cards Section
-            item {
-                SectionPlateHeader(
-                    title = "Cartões de Crédito & Faturas",
-                    subtitle = "Limites disponíveis e faturas abertas",
-                    icon = Icons.Default.CreditCard
-                )
-            }
-
-            if (creditCards.isEmpty()) {
+                // Multi-Month Fechamento Mensal para Conferência & Proteção de Períodos
                 item {
-                    MetallicSteelCard(contentPadding = PaddingValues(18.dp)) {
-                        EngravedLabel(
-                            text = "Nenhum cartão de crédito cadastrado. Cadastre um cartão em 'Nova Conta' selecionando o tipo Cartão de Crédito.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 3
-                        )
-                    }
+                    CompetenceSelectorPlate(
+                        year = snapshot.year,
+                        monthOneBased = snapshot.monthOneBased,
+                        periodStatus = currentPeriodStatus,
+                        isPartialCurrentMonth = snapshot.isCurrentOngoingMonth,
+                        onPrevMonth = { onShiftMonth(-1) },
+                        onNextMonth = { onShiftMonth(1) },
+                        onSelectMonthYear = onSelectMonthYear
+                    )
                 }
-            } else {
-                items(creditCards, key = { it.id }) { card ->
-                    val spent = state.accountBalances[card.id] ?: 0L
-                    CreditCardSteelPlate(card = card, invoiceSpentCents = spent)
-                }
-            }
 
-            // Multi-Month Fechamento Mensal para Conferência & Proteção de Períodos
-            item {
-                CompetenceSelectorPlate(
-                    year = snapshot.year,
-                    monthOneBased = snapshot.monthOneBased,
-                    periodStatus = currentPeriodStatus,
-                    isPartialCurrentMonth = snapshot.isCurrentOngoingMonth,
-                    onPrevMonth = { onShiftMonth(-1) },
-                    onNextMonth = { onShiftMonth(1) },
-                    onSelectMonthYear = onSelectMonthYear,
-                    titlePrefix = "COMPETÊNCIA PARA FECHAMENTO"
-                )
-            }
-
-            item {
-                MetallicSteelCard(
-                    accent = when {
-                        divergence?.hasDivergence == true -> SteelAccent.AMBER
-                        currentPeriodStatus == PeriodStatus.CLOSED -> SteelAccent.AMBER
-                        currentPeriodStatus == PeriodStatus.RECONCILED -> SteelAccent.CYAN
-                        else -> SteelAccent.NONE
-                    },
+                item {
+                    MetallicSteelCard(
+                        accent = when {
+                            divergence?.hasDivergence == true -> SteelAccent.AMBER
+                            currentPeriodStatus == PeriodStatus.CLOSED -> SteelAccent.AMBER
+                            currentPeriodStatus == PeriodStatus.RECONCILED -> SteelAccent.CYAN
+                            else -> SteelAccent.NONE
+                        },
+                    specularTriggerKey = selectedMonthKey,
                     contentPadding = PaddingValues(18.dp),
                     modifier = Modifier.testTag("period_lock_card")
                 ) {
@@ -528,8 +575,7 @@ fun AccountsScreen(
                     }
                 }
             }
-
-            item { Spacer(modifier = Modifier.height(20.dp)) }
+            }
         }
 
         pendingConferenceTarget?.let { targetStatus ->
@@ -669,11 +715,12 @@ private fun CreditCardSteelPlate(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                JustifiedEngravedCurrency(
+                AnimatedEngravedCurrency(
                     amountCents = invoiceSpentCents,
                     style = NumericKpiStyle,
                     tone = if (invoiceSpentCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL,
-                    glowEnabled = invoiceSpentCents > 0L
+                    glowEnabled = invoiceSpentCents > 0L,
+                    justified = true
                 )
             }
             DebossedWellBox(
@@ -689,33 +736,25 @@ private fun CreditCardSteelPlate(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                JustifiedEngravedCurrency(
+                AnimatedEngravedCurrency(
                     amountCents = available,
                     style = NumericKpiStyle,
                     tone = FinancialTone.POSITIVE,
-                    glowEnabled = false
+                    glowEnabled = false,
+                    justified = true
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Clean executive limit gauge bar
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(asymmetricChamferShape(4.dp))
-                .background(colors.steelLight)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(usageRatio)
-                    .fillMaxHeight()
-                    .clip(asymmetricChamferShape(4.dp))
-                    .background(if (usageRatio > 0.8f) colors.expenseRed else colors.incomeGreen)
-            )
-        }
+        // 3D Machined Brushed-Steel executive limit gauge bar
+        MetallicGaugeBar3D(
+            progress = usageRatio,
+            barColor = if (usageRatio > 0.8f) colors.expenseRed else colors.incomeGreen,
+            height = 12.dp,
+            shimmerTriggerKey = card.id to invoiceSpentCents
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
         EngravedDivider()
@@ -726,9 +765,10 @@ private fun CreditCardSteelPlate(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            EngravedLabel(
+            AnimatedEngravedValue(
                 text = "Limite Total: ${CurrencyFormatter.formatCents(card.creditLimitCents)}",
                 style = MaterialTheme.typography.labelSmall,
+                tone = FinancialTone.NEUTRAL,
                 autoSize = true,
                 modifier = Modifier.weight(1f)
             )

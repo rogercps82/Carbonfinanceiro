@@ -1,8 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,17 +30,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LayersClear
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.Icon
@@ -43,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,11 +67,12 @@ import com.example.domain.model.MonthOverMonthComparison
 import com.example.domain.model.MonthlyControlSnapshot
 import com.example.domain.model.PeriodDivergenceReport
 import com.example.domain.model.PeriodFilterType
-import com.example.domain.model.PeriodStatus
 import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TransactionType
 import com.example.domain.model.WeeklyReimbursementCycle
 import com.example.ui.components.AnimatedEngravedCurrency
+import com.example.ui.components.AnimatedEngravedValue
+import com.example.ui.components.AnimatedTrendArrow
 import com.example.ui.components.CashFlowTimelineChart3D
 import com.example.ui.components.CategoryDonutChart3D
 import com.example.ui.components.CompetenceSelectorPlate
@@ -81,12 +88,20 @@ import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.MonthlyEvolutionBarChart3D
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.TrendArrowDirection
 import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericHeroStyle
 import com.example.ui.theme.NumericKpiStyle
 import com.example.ui.viewmodel.FinanceUiState
+
+private enum class DashboardSubTab(val label: String) {
+    OVERVIEW("Resumo"),
+    HISTORY("Histórico"),
+    CHARTS("Gráficos"),
+    FLEET("Frota")
+}
 
 @Composable
 fun DashboardScreen(
@@ -107,6 +122,7 @@ fun DashboardScreen(
     val colors = LocalVexFinColors.current
     val summary = state.summary
     var visible by remember { mutableStateOf(false) }
+    var selectedSubTab by rememberSaveable { mutableStateOf(DashboardSubTab.OVERVIEW) }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -122,7 +138,7 @@ fun DashboardScreen(
                     .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
                     .widthIn(max = 760.dp)
                     .testTag("dashboard_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Header on 3D Carbon Fiber background with quick return to SAÚDE FINANCEIRA
@@ -201,7 +217,7 @@ fun DashboardScreen(
                     }
                 }
 
-                // Direct Month & Year Competence Selector synchronized across all screens
+                // Full-legibility Month & Year Competence Selector synchronized across all screens
                 item {
                     CompetenceSelectorPlate(
                         year = state.monthlySnapshot.year,
@@ -221,7 +237,7 @@ fun DashboardScreen(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                             .testTag("period_filter_row"),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PeriodFilterType.entries.forEach { period ->
                             MetallicFilterChip(
@@ -240,7 +256,8 @@ fun DashboardScreen(
                     }
                 }
 
-                // 1. HERO RAISED BRUSHED STEEL 3D CARD: Saldo Total Disponível inside deep DebossedWellBox
+                // 1. PRIMARY HERO BALANCE CARD (Always visible anchor at top of Painel)
+                val periodSheenKey = "${state.monthlySnapshot.periodKey}_${state.periodFilter.type}"
                 item {
                     AnimatedVisibility(
                         visible = visible,
@@ -249,7 +266,9 @@ fun DashboardScreen(
                         MetallicSteelCard(
                             modifier = Modifier.testTag("hero_balance_card"),
                             cornerRadius = 12.dp,
-                            contentPadding = PaddingValues(18.dp)
+                            accent = if (summary.totalAvailableBalanceCents < 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
+                            specularTriggerKey = periodSheenKey,
+                            contentPadding = PaddingValues(16.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -276,13 +295,13 @@ fun DashboardScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                            // Main Balance carved inside a deep realistic 3D baixo-relevo pocket
                             DebossedWellBox(
                                 modifier = Modifier.fillMaxWidth(),
                                 cornerRadius = 9.dp,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                                accent = if (summary.totalAvailableBalanceCents < 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                             ) {
                                 AnimatedEngravedCurrency(
                                     amountCents = summary.totalAvailableBalanceCents,
@@ -292,17 +311,17 @@ fun DashboardScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                            // Twin deep recessed baixo-relevo pockets for Effective vs Projected Result
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 DebossedWellBox(
                                     modifier = Modifier.weight(1f),
                                     cornerRadius = 8.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                    accent = if (summary.financialResultEffectiveCents < 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                                 ) {
                                     EngravedLabel(
                                         text = "RESULTADO EFETIVO",
@@ -311,7 +330,7 @@ fun DashboardScreen(
                                         autoSize = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(3.dp))
                                     JustifiedEngravedCurrency(
                                         amountCents = summary.financialResultEffectiveCents,
                                         showPositiveSign = true,
@@ -323,7 +342,7 @@ fun DashboardScreen(
                                 DebossedWellBox(
                                     modifier = Modifier.weight(1f),
                                     cornerRadius = 8.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                                 ) {
                                     EngravedLabel(
                                         text = "RESULTADO PREVISTO",
@@ -332,7 +351,7 @@ fun DashboardScreen(
                                         autoSize = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(3.dp))
                                     JustifiedEngravedCurrency(
                                         amountCents = summary.financialResultProjectedCents,
                                         showPositiveSign = true,
@@ -343,18 +362,16 @@ fun DashboardScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             EngravedDivider()
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                            // Symmetrical high-relief brushed steel action buttons
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 MetallicButton(
-                                    text = stringResource(R.string.action_add_income),
-                                    icon = Icons.Default.Add,
+                                    text = "+ Receita",
                                     tone = FinancialTone.POSITIVE,
                                     onClick = { onOpenNewTransaction(TransactionType.INCOME) },
                                     modifier = Modifier
@@ -362,25 +379,23 @@ fun DashboardScreen(
                                         .testTag("quick_add_income_button")
                                 )
                                 MetallicButton(
-                                    text = stringResource(R.string.action_add_expense),
-                                    icon = Icons.Default.Remove,
+                                    text = "- Despesa",
                                     tone = FinancialTone.NEGATIVE,
                                     onClick = { onOpenNewTransaction(TransactionType.EXPENSE) },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("quick_add_expense_button")
                                 )
+                                MetallicButton(
+                                    text = "Transf.",
+                                    icon = Icons.AutoMirrored.Filled.CompareArrows,
+                                    tone = FinancialTone.NEUTRAL,
+                                    onClick = onOpenTransfer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("quick_transfer_button")
+                                )
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            MetallicButton(
-                                text = "Transferência entre Contas",
-                                icon = Icons.AutoMirrored.Filled.CompareArrows,
-                                tone = FinancialTone.NEUTRAL,
-                                onClick = onOpenTransfer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("quick_transfer_button")
-                            )
                         }
                     }
                 }
@@ -390,7 +405,7 @@ fun DashboardScreen(
                     item {
                         MetallicSteelCard(
                             cornerRadius = 11.dp,
-                            contentPadding = PaddingValues(18.dp)
+                            contentPadding = PaddingValues(16.dp)
                         ) {
                             EngravedText(
                                 text = "Base Financeira Limpa e Independente",
@@ -404,13 +419,13 @@ fun DashboardScreen(
                                 contentPadding = PaddingValues(12.dp)
                             ) {
                                 EngravedLabel(
-                                    text = "Nenhum dado fictício foi inserido como real. Cadastre sua primeira conta ou lançamento acima — ou ative o conjunto demonstrativo rotulado [DEMO] para explorar gráficos 3D, reembolsos e custos veiculares.",
+                                    text = "Nenhum dado fictício foi inserido como real. Cadastre sua primeira conta ou lançamento — ou ative o conjunto demonstrativo rotulado [DEMO] para explorar gráficos 3D, reembolsos e custos veiculares.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textPrimary,
                                     maxLines = 4
                                 )
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             MetallicButton(
                                 text = stringResource(R.string.action_load_demo),
                                 icon = Icons.Default.Science,
@@ -424,337 +439,366 @@ fun DashboardScreen(
                     }
                 }
 
-            // 2 & 3. Receitas & Despesas do Período (each inside carved DebossedWellBox!)
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    KpiSteelTile(
-                        title = "RECEITAS",
-                        amountCents = summary.periodIncomeEffectiveCents,
-                        subtitleLabel = "Previsto",
-                        subtitleValue = CurrencyFormatter.formatCents(summary.periodIncomePlannedCents),
-                        icon = Icons.AutoMirrored.Filled.TrendingUp,
-                        accent = SteelAccent.EMERALD,
-                        tone = FinancialTone.POSITIVE,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("kpi_income_card")
-                    )
-                    KpiSteelTile(
-                        title = "DESPESAS",
-                        amountCents = summary.periodExpenseEffectiveCents,
-                        subtitleLabel = "Previsto",
-                        subtitleValue = CurrencyFormatter.formatCents(summary.periodExpensePlannedCents),
-                        icon = Icons.AutoMirrored.Filled.TrendingDown,
-                        accent = SteelAccent.CRIMSON,
-                        tone = FinancialTone.NEGATIVE,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("kpi_expense_card")
-                    )
-                }
-            }
-
-            // 4, 5 & 6. Contas a Pagar & Contas a Receber
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    KpiSteelTile(
-                        title = "A PAGAR",
-                        amountCents = summary.accountsPayableCents,
-                        subtitleLabel = "Em aberto",
-                        subtitleValue = null,
-                        icon = Icons.Default.Schedule,
-                        accent = SteelAccent.CRIMSON,
-                        tone = if (summary.accountsPayableCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("kpi_payable_card")
-                    )
-                    KpiSteelTile(
-                        title = "A RECEBER",
-                        amountCents = summary.accountsReceivableCents,
-                        subtitleLabel = if (summary.operationalReceivableCents > 0L) "Reemb.+Oper." else "Reemb. líq.",
-                        subtitleValue = if (summary.reimbursementInflowsEffectiveCents > 0L) {
-                            "Rec. ${CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents)}"
-                        } else {
-                            null
-                        },
-                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                        accent = SteelAccent.EMERALD,
-                        tone = if (summary.accountsReceivableCents > 0L) FinancialTone.POSITIVE else FinancialTone.NEUTRAL,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("kpi_receivable_card")
-                    )
-                }
-            }
-
-            // Stage 2: Resultado Individual do Mês Selecionado
-            item {
-                MonthlyIndividualResultCard(
-                    snapshot = state.monthlySnapshot,
-                    divergence = state.selectedPeriodDivergence
-                )
-            }
-
-            // Stage 2: Comparativo Mês Atual vs Mês Anterior (MoM)
-            item {
-                MonthOverMonthComparisonCard(comparison = state.momComparison)
-            }
-
-            // Stage 2: Acumulado Geral Histórico (Visualmente Separado do Mês)
-            item {
-                GeneralAccumulatedCard(accumulated = state.generalAccumulated)
-            }
-
-                // 7. Despesas por Categoria (3D Recessed Display inside MetallicSteelCard)
+                // 2. SINGLE CLEAN 4-TAB BAR (Resumo | Histórico | Gráficos | Frota)
                 item {
-                    MetallicSteelCard(
-                        modifier = Modifier.testTag("chart_category_card"),
-                        cornerRadius = 11.dp,
-                        contentPadding = PaddingValues(18.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_subtabs_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SectionPlateHeader(
-                            title = stringResource(R.string.dashboard_category_breakdown),
-                            subtitle = "Proporção visual do período",
-                            icon = Icons.Default.LayersClear
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        CategoryDonutChart3D(
-                            items = summary.expensesByCategory
-                        )
-                    }
-                }
-
-                // 8. Evolução Financeira Mensal (3D Recessed Bar Chart inside MetallicSteelCard)
-                item {
-                    MetallicSteelCard(
-                        modifier = Modifier.testTag("chart_evolution_card"),
-                        cornerRadius = 11.dp,
-                        contentPadding = PaddingValues(18.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionPlateHeader(
-                                title = stringResource(R.string.dashboard_monthly_evolution),
-                                subtitle = "Últimos 6 meses",
-                                icon = Icons.Default.EventRepeat,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                LegendDot(label = "Rec", color = colors.incomeGreen)
-                                LegendDot(label = "Desp", color = colors.expenseRed)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        MonthlyEvolutionBarChart3D(
-                            points = summary.monthlyEvolution
-                        )
-                    }
-                }
-
-                // 9. Fluxo de Caixa & Projeção (3D Recessed Curve Display inside MetallicSteelCard)
-                item {
-                    MetallicSteelCard(
-                        modifier = Modifier.testTag("chart_cashflow_card"),
-                        cornerRadius = 11.dp,
-                        contentPadding = PaddingValues(18.dp)
-                    ) {
-                        SectionPlateHeader(
-                            title = stringResource(R.string.dashboard_cash_flow),
-                            subtitle = "Saldo inicial, efetivo e projeção futura",
-                            icon = Icons.Default.Insights
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        CashFlowTimelineChart3D(
-                            points = summary.cashFlowTimeline
-                        )
-                    }
-                }
-
-                // 10. Indicadores de Desempenho + Resumo Veicular & Reembolsos (deep DebossedWellBox!)
-                item {
-                    MetallicSteelCard(
-                        modifier = Modifier.testTag("kpi_performance_card"),
-                        cornerRadius = 11.dp,
-                        contentPadding = PaddingValues(18.dp),
-                        onClick = onNavigateToVehicles
-                    ) {
-                        SectionPlateHeader(
-                            title = stringResource(R.string.dashboard_performance),
-                            subtitle = "Eficiência financeira e custos veiculares",
-                            icon = Icons.Default.DirectionsCar
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PerformanceMetricCell(
-                                label = "POUPANÇA",
-                                value = String.format("%.1f%%", summary.savingsRatePercent),
-                                tone = if (summary.savingsRatePercent >= 15f) FinancialTone.POSITIVE else FinancialTone.WARNING,
-                                accent = if (summary.savingsRatePercent >= 15f) SteelAccent.EMERALD else SteelAccent.AMBER,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PerformanceMetricCell(
-                                label = "COMPROMET.",
-                                value = String.format("%.1f%%", summary.commitmentRatioPercent),
-                                tone = if (summary.commitmentRatioPercent <= 75f) FinancialTone.NEUTRAL else FinancialTone.NEGATIVE,
-                                accent = if (summary.commitmentRatioPercent <= 75f) SteelAccent.NONE else SteelAccent.CRIMSON,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PerformanceMetricCell(
-                                label = "CUSTO / KM",
-                                value = if (summary.vehicleCostPerKmCents > 0L) {
-                                    "${CurrencyFormatter.formatCents(summary.vehicleCostPerKmCents)}/km"
-                                } else {
-                                    "—"
+                        DashboardSubTab.entries.forEach { tab ->
+                            MetallicFilterChip(
+                                label = tab.label,
+                                selected = selectedSubTab == tab,
+                                accentColor = when (tab) {
+                                    DashboardSubTab.OVERVIEW -> colors.incomeGreen
+                                    DashboardSubTab.HISTORY -> colors.telemetryCyan
+                                    DashboardSubTab.CHARTS -> colors.telemetryCyan
+                                    DashboardSubTab.FLEET -> colors.warningAmber
                                 },
-                                tone = FinancialTone.TELEMETRY,
-                                accent = SteelAccent.CYAN,
-                                modifier = Modifier.weight(1f)
+                                onClick = { selectedSubTab = tab },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_subtab_${tab.name.lowercase()}")
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Custos Veiculares separados por modo WORK vs PERSONAL
-                        DebossedWellBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("dashboard_vehicle_modes_well"),
-                            cornerRadius = 8.dp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            EngravedLabel(
-                                text = "VEÍCULOS NO PERÍODO (WORK VS PERSONAL)",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.telemetryCyan
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            JustifiedKeyValueRow(
-                                label = "Trabalho (WORK)",
-                                value = CurrencyFormatter.formatCents(summary.workVehicleCostsCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.WARNING
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            JustifiedKeyValueRow(
-                                label = "Pessoal (PERSONAL)",
-                                value = CurrencyFormatter.formatCents(summary.personalVehicleCostsCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.NEUTRAL
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            JustifiedKeyValueRow(
-                                label = "Total operacional (${String.format("%.0f", summary.totalVehicleKm)} km)",
-                                value = CurrencyFormatter.formatCents(summary.totalVehicleCostsCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.NEGATIVE
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            EngravedLabel(
-                                text = "Manutenções são estritamente despesas operacionais e não geram reembolso.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textMuted,
-                                maxLines = 2
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Reembolsos e Recebíveis (separados do Saldo Disponível!)
-                        DebossedWellBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("dashboard_reimbursements_well"),
-                            cornerRadius = 7.dp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            JustifiedKeyValueRow(
-                                label = "REEMBOLSOS (EXTRA CAIXA)",
-                                value = CurrencyFormatter.formatCents(summary.reimbursementsPendingDueCents),
-                                labelStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                valueStyle = NumericCompactStyle,
-                                labelColor = colors.warningAmber,
-                                valueTone = FinancialTone.WARNING
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            JustifiedKeyValueRow(
-                                label = "Não solicitado",
-                                value = CurrencyFormatter.formatCents(summary.reimbursementPendingUnrequestedCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.WARNING
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            JustifiedKeyValueRow(
-                                label = "Solicitado (em aberto)",
-                                value = CurrencyFormatter.formatCents(summary.reimbursementsRequestedCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.TELEMETRY
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            JustifiedKeyValueRow(
-                                label = "Recebido (período)",
-                                value = CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents),
-                                valueStyle = NumericCompactStyle,
-                                valueTone = FinancialTone.POSITIVE
-                            )
-                            if (summary.operationalReceivableCents > 0L) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                JustifiedKeyValueRow(
-                                    label = "Outros recebíveis",
-                                    value = CurrencyFormatter.formatCents(summary.operationalReceivableCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.NEUTRAL
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                EngravedLabel(
-                                    text = "Entram no Saldo Disponível somente após efetivação.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted,
-                                    maxLines = 2,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                EngravedLabel(
-                                    text = "Veículos →",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.telemetryCyan
-                                )
-                            }
                         }
                     }
                 }
 
-                // 11. Ciclo Semanal de Reembolsos (Seg–Dom -> Sexta seguinte)
-                if (summary.weeklyReimbursementCycles.isNotEmpty()) {
-                    item {
-                        WeeklyReimbursementCyclesCard(
-                            cycles = summary.weeklyReimbursementCycles,
-                            onNavigateToVehicles = onNavigateToVehicles
-                        )
+                item(key = "dashboard_subtab_content") {
+                    AnimatedContent(
+                        targetState = selectedSubTab,
+                        transitionSpec = {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val enterOffset: (Int) -> Int = { w -> if (forward) w / 4 else -w / 4 }
+                            val exitOffset: (Int) -> Int = { w -> if (forward) -w / 5 else w / 5 }
+                            (slideInHorizontally(
+                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                initialOffsetX = enterOffset
+                            ) + fadeIn(tween(240, easing = FastOutSlowInEasing))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    targetOffsetX = exitOffset
+                                ) + fadeOut(tween(180)))
+                        },
+                        label = "dashboard_subtab_switch"
+                    ) { activeTab ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (activeTab) {
+                                DashboardSubTab.OVERVIEW -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        KpiSteelTile(
+                                            title = "RECEITAS",
+                                            amountCents = summary.periodIncomeEffectiveCents,
+                                            subtitleLabel = "Previsto",
+                                            subtitleValue = CurrencyFormatter.formatCents(summary.periodIncomePlannedCents),
+                                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                            accent = SteelAccent.NONE,
+                                            tone = FinancialTone.POSITIVE,
+                                            specularTriggerKey = periodSheenKey,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("kpi_income_card")
+                                        )
+                                        KpiSteelTile(
+                                            title = "DESPESAS",
+                                            amountCents = summary.periodExpenseEffectiveCents,
+                                            subtitleLabel = "Previsto",
+                                            subtitleValue = CurrencyFormatter.formatCents(summary.periodExpensePlannedCents),
+                                            icon = Icons.AutoMirrored.Filled.TrendingDown,
+                                            accent = SteelAccent.NONE,
+                                            tone = FinancialTone.NEGATIVE,
+                                            specularTriggerKey = periodSheenKey,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("kpi_expense_card")
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        KpiSteelTile(
+                                            title = "A PAGAR",
+                                            amountCents = summary.accountsPayableCents,
+                                            subtitleLabel = "Em aberto",
+                                            subtitleValue = null,
+                                            icon = Icons.Default.Schedule,
+                                            accent = if (summary.accountsPayableCents > 0L) SteelAccent.AMBER else SteelAccent.NONE,
+                                            tone = if (summary.accountsPayableCents > 0L) FinancialTone.NEGATIVE else FinancialTone.NEUTRAL,
+                                            specularTriggerKey = periodSheenKey,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("kpi_payable_card")
+                                        )
+                                        KpiSteelTile(
+                                            title = "A RECEBER",
+                                            amountCents = summary.accountsReceivableCents,
+                                            subtitleLabel = if (summary.operationalReceivableCents > 0L) "Reemb.+Oper." else "Reemb. líq.",
+                                            subtitleValue = if (summary.reimbursementInflowsEffectiveCents > 0L) {
+                                                "Rec. ${CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents)}"
+                                            } else {
+                                                null
+                                            },
+                                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                            accent = SteelAccent.NONE,
+                                            tone = if (summary.accountsReceivableCents > 0L) FinancialTone.POSITIVE else FinancialTone.NEUTRAL,
+                                            specularTriggerKey = periodSheenKey,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("kpi_receivable_card")
+                                        )
+                                    }
+
+                                    MonthOverMonthComparisonCard(
+                                        comparison = state.momComparison,
+                                        specularTriggerKey = periodSheenKey
+                                    )
+                                }
+
+                                DashboardSubTab.HISTORY -> {
+                                    MonthlyIndividualResultCard(
+                                        snapshot = state.monthlySnapshot,
+                                        divergence = state.selectedPeriodDivergence,
+                                        specularTriggerKey = periodSheenKey
+                                    )
+                                    GeneralAccumulatedCard(accumulated = state.generalAccumulated)
+                                }
+
+                                DashboardSubTab.CHARTS -> {
+                                    MetallicSteelCard(
+                                        modifier = Modifier.testTag("chart_category_card"),
+                                        cornerRadius = 11.dp,
+                                        contentPadding = PaddingValues(16.dp)
+                                    ) {
+                                        SectionPlateHeader(
+                                            title = stringResource(R.string.dashboard_category_breakdown),
+                                            subtitle = "Proporção visual do período",
+                                            icon = Icons.Default.LayersClear
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        CategoryDonutChart3D(items = summary.expensesByCategory)
+                                    }
+
+                                    MetallicSteelCard(
+                                        modifier = Modifier.testTag("chart_evolution_card"),
+                                        cornerRadius = 11.dp,
+                                        contentPadding = PaddingValues(16.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            SectionPlateHeader(
+                                                title = stringResource(R.string.dashboard_monthly_evolution),
+                                                subtitle = "Últimos 6 meses",
+                                                icon = Icons.Default.EventRepeat,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                LegendDot(label = "Rec", color = colors.incomeGreen)
+                                                LegendDot(label = "Desp", color = colors.expenseRed)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        MonthlyEvolutionBarChart3D(points = summary.monthlyEvolution)
+                                    }
+
+                                    MetallicSteelCard(
+                                        modifier = Modifier.testTag("chart_cashflow_card"),
+                                        cornerRadius = 11.dp,
+                                        contentPadding = PaddingValues(16.dp)
+                                    ) {
+                                        SectionPlateHeader(
+                                            title = stringResource(R.string.dashboard_cash_flow),
+                                            subtitle = "Saldo inicial, efetivo e projeção futura",
+                                            icon = Icons.Default.Insights
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        CashFlowTimelineChart3D(points = summary.cashFlowTimeline)
+                                    }
+                                }
+
+                                DashboardSubTab.FLEET -> {
+                                    MetallicSteelCard(
+                                        modifier = Modifier.testTag("kpi_performance_card"),
+                                        cornerRadius = 11.dp,
+                                        contentPadding = PaddingValues(16.dp),
+                                        onClick = onNavigateToVehicles
+                                    ) {
+                                        SectionPlateHeader(
+                                            title = stringResource(R.string.dashboard_performance),
+                                            subtitle = "Eficiência financeira e custos veiculares",
+                                            icon = Icons.Default.DirectionsCar
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            PerformanceMetricCell(
+                                                label = "POUPANÇA",
+                                                value = String.format("%.1f%%", summary.savingsRatePercent),
+                                                tone = if (summary.savingsRatePercent >= 15f) FinancialTone.POSITIVE else FinancialTone.WARNING,
+                                                accent = if (summary.savingsRatePercent >= 15f) SteelAccent.EMERALD else SteelAccent.AMBER,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            PerformanceMetricCell(
+                                                label = "COMPROMET.",
+                                                value = String.format("%.1f%%", summary.commitmentRatioPercent),
+                                                tone = if (summary.commitmentRatioPercent <= 75f) FinancialTone.NEUTRAL else FinancialTone.NEGATIVE,
+                                                accent = if (summary.commitmentRatioPercent <= 75f) SteelAccent.NONE else SteelAccent.CRIMSON,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            PerformanceMetricCell(
+                                                label = "CUSTO / KM",
+                                                value = if (summary.vehicleCostPerKmCents > 0L) {
+                                                    "${CurrencyFormatter.formatCents(summary.vehicleCostPerKmCents)}/km"
+                                                } else {
+                                                    "—"
+                                                },
+                                                tone = FinancialTone.TELEMETRY,
+                                                accent = SteelAccent.CYAN,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        DebossedWellBox(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("dashboard_vehicle_modes_well"),
+                                            cornerRadius = 8.dp,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            EngravedLabel(
+                                                text = "VEÍCULOS NO PERÍODO (WORK VS PERSONAL)",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.telemetryCyan
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Trabalho (WORK)",
+                                                value = CurrencyFormatter.formatCents(summary.workVehicleCostsCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.WARNING
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Pessoal (PERSONAL)",
+                                                value = CurrencyFormatter.formatCents(summary.personalVehicleCostsCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.NEUTRAL
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Total operacional (${String.format("%.0f", summary.totalVehicleKm)} km)",
+                                                value = CurrencyFormatter.formatCents(summary.totalVehicleCostsCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.NEGATIVE
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            EngravedLabel(
+                                                text = "Manutenções são estritamente despesas operacionais e não geram reembolso.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textMuted,
+                                                maxLines = 2
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        DebossedWellBox(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("dashboard_reimbursements_well"),
+                                            cornerRadius = 7.dp,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            JustifiedKeyValueRow(
+                                                label = "REEMBOLSOS (EXTRA CAIXA)",
+                                                value = CurrencyFormatter.formatCents(summary.reimbursementsPendingDueCents),
+                                                labelStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                valueStyle = NumericCompactStyle,
+                                                labelColor = colors.warningAmber,
+                                                valueTone = FinancialTone.WARNING
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Não solicitado",
+                                                value = CurrencyFormatter.formatCents(summary.reimbursementPendingUnrequestedCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.WARNING
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Solicitado (em aberto)",
+                                                value = CurrencyFormatter.formatCents(summary.reimbursementsRequestedCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.TELEMETRY
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            JustifiedKeyValueRow(
+                                                label = "Recebido (período)",
+                                                value = CurrencyFormatter.formatCents(summary.reimbursementInflowsEffectiveCents),
+                                                valueStyle = NumericCompactStyle,
+                                                valueTone = FinancialTone.POSITIVE
+                                            )
+                                            if (summary.operationalReceivableCents > 0L) {
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                JustifiedKeyValueRow(
+                                                    label = "Outros recebíveis",
+                                                    value = CurrencyFormatter.formatCents(summary.operationalReceivableCents),
+                                                    valueStyle = NumericCompactStyle,
+                                                    valueTone = FinancialTone.NEUTRAL
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                EngravedLabel(
+                                                    text = "Entram no Saldo Disponível somente após efetivação.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textMuted,
+                                                    maxLines = 2,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                EngravedLabel(
+                                                    text = "Veículos →",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.telemetryCyan
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (summary.weeklyReimbursementCycles.isNotEmpty()) {
+                                        WeeklyReimbursementCyclesCard(
+                                            cycles = summary.weeklyReimbursementCycles,
+                                            onNavigateToVehicles = onNavigateToVehicles
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-
-                item { Spacer(modifier = Modifier.height(20.dp)) }
             }
         }
 }
@@ -929,14 +973,17 @@ private fun KpiSteelTile(
     subtitleLabel: String,
     subtitleValue: String?,
     icon: ImageVector,
-    @Suppress("UNUSED_PARAMETER") accent: SteelAccent,
+    accent: SteelAccent,
     tone: FinancialTone,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    specularTriggerKey: Any? = null
 ) {
     val colors = LocalVexFinColors.current
     MetallicSteelCard(
         modifier = modifier,
         cornerRadius = 9.dp,
+        accent = accent,
+        specularTriggerKey = specularTriggerKey,
         contentPadding = PaddingValues(15.dp)
     ) {
         Row(
@@ -1053,12 +1100,13 @@ private fun PerformanceMetricCell(
     label: String,
     value: String,
     tone: FinancialTone,
-    @Suppress("UNUSED_PARAMETER") accent: SteelAccent,
+    accent: SteelAccent,
     modifier: Modifier = Modifier
 ) {
     DebossedWellBox(
         modifier = modifier,
         cornerRadius = 8.dp,
+        accent = accent,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp)
     ) {
         EngravedLabel(
@@ -1068,11 +1116,10 @@ private fun PerformanceMetricCell(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(5.dp))
-        EngravedText(
+        AnimatedEngravedValue(
             text = value,
             style = NumericCompactStyle,
             tone = tone,
-            glowEnabled = false,
             textAlign = TextAlign.End,
             autoSize = true,
             modifier = Modifier.fillMaxWidth()
@@ -1083,14 +1130,22 @@ private fun PerformanceMetricCell(
 @Composable
 private fun MonthlyIndividualResultCard(
     snapshot: MonthlyControlSnapshot,
-    divergence: PeriodDivergenceReport?
+    divergence: PeriodDivergenceReport?,
+    specularTriggerKey: Any? = null
 ) {
     val colors = LocalVexFinColors.current
     val netTone = if (snapshot.netEffectiveCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE
+    val cardAccent = when {
+        divergence?.hasDivergence == true -> SteelAccent.AMBER
+        snapshot.netEffectiveCents < 0L -> SteelAccent.CRIMSON
+        else -> SteelAccent.NONE
+    }
 
     MetallicSteelCard(
         modifier = Modifier.testTag("monthly_individual_result_card"),
         cornerRadius = 11.dp,
+        accent = cardAccent,
+        specularTriggerKey = specularTriggerKey,
         contentPadding = PaddingValues(18.dp)
     ) {
         Row(
@@ -1120,6 +1175,7 @@ private fun MonthlyIndividualResultCard(
                     .fillMaxWidth()
                     .testTag("monthly_divergence_banner"),
                 cornerRadius = 8.dp,
+                accent = SteelAccent.AMBER,
                 contentPadding = PaddingValues(11.dp)
             ) {
                 EngravedText(
@@ -1226,6 +1282,7 @@ private fun MonthlyIndividualResultCard(
         DebossedWellBox(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 8.dp,
+            accent = if (snapshot.netEffectiveCents < 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
         ) {
             JustifiedKeyValueRow(
@@ -1274,18 +1331,53 @@ private fun MonthlyIndividualResultCard(
 }
 
 @Composable
-private fun MonthOverMonthComparisonCard(comparison: MonthOverMonthComparison) {
+private fun MonthOverMonthComparisonCard(
+    comparison: MonthOverMonthComparison,
+    specularTriggerKey: Any? = null
+) {
     val colors = LocalVexFinColors.current
+    val netPct = comparison.netDiffPercent?.let { String.format("%+.1f%%", it) } ?: "s/ base"
+    val netTone = when {
+        comparison.netDiffCents > 0L -> FinancialTone.POSITIVE
+        comparison.netDiffCents < 0L -> FinancialTone.NEGATIVE
+        else -> FinancialTone.NEUTRAL
+    }
+    val netArrow = when {
+        comparison.netDiffCents > 0L -> TrendArrowDirection.UP
+        comparison.netDiffCents < 0L -> TrendArrowDirection.DOWN
+        else -> TrendArrowDirection.FLAT
+    }
+
     MetallicSteelCard(
         modifier = Modifier.testTag("mom_comparison_card"),
         cornerRadius = 11.dp,
-        contentPadding = PaddingValues(18.dp)
+        specularTriggerKey = specularTriggerKey,
+        contentPadding = PaddingValues(16.dp)
     ) {
-        SectionPlateHeader(
-            title = "Comparativo Mensal (MoM)",
-            subtitle = "${comparison.currentPeriodLabel} vs ${comparison.previousPeriodLabel}",
-            icon = Icons.AutoMirrored.Filled.CompareArrows
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionPlateHeader(
+                title = "Comparativo Mensal (MoM)",
+                subtitle = "${comparison.currentPeriodLabel} vs ${comparison.previousPeriodLabel}",
+                icon = Icons.AutoMirrored.Filled.CompareArrows,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AnimatedTrendArrow(direction = netArrow, tone = netTone, iconSize = 14.dp)
+                EngravedText(
+                    text = netPct,
+                    style = MaterialTheme.typography.labelMedium,
+                    tone = netTone
+                )
+            }
+        }
 
         if (comparison.isPartialCurrentMonth && !comparison.partialNotice.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -1440,12 +1532,22 @@ private fun MoMRow(
             valueTone = FinancialTone.NEUTRAL
         )
         Spacer(modifier = Modifier.height(2.dp))
+        val arrowDirection = when {
+            diffCents > 0L -> TrendArrowDirection.UP
+            diffCents < 0L -> TrendArrowDirection.DOWN
+            else -> TrendArrowDirection.FLAT
+        }
         JustifiedKeyValueRow(
             label = "Variação",
             value = "${CurrencyFormatter.formatCents(diffCents, showPositiveSign = true)} • $pctLabel",
             labelStyle = MaterialTheme.typography.labelSmall,
             valueStyle = MaterialTheme.typography.labelSmall,
-            valueTone = diffTone
+            valueTone = diffTone,
+            leadingValueContent = if (diffPercent != null || diffCents != 0L) {
+                { AnimatedTrendArrow(direction = arrowDirection, tone = diffTone, iconSize = 14.dp) }
+            } else {
+                null
+            }
         )
     }
 }
@@ -1516,6 +1618,7 @@ private fun GeneralAccumulatedCard(accumulated: GeneralAccumulatedSummary) {
                 .fillMaxWidth()
                 .testTag("accumulated_consolidated_well"),
             cornerRadius = 8.dp,
+            accent = if (accumulated.consolidatedBalanceCents < 0L) SteelAccent.CRIMSON else SteelAccent.NONE,
             contentPadding = PaddingValues(12.dp)
         ) {
             EngravedLabel(

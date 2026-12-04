@@ -57,7 +57,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -71,8 +70,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.TransactionEntity
@@ -131,45 +128,51 @@ fun CategoryEditorDialog(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = if (editingCategory == null) "Cadastrar Categoria" else editingCategory.name,
+        subtitle = if (editingCategory == null) "NOVA CATEGORIA PERSONALIZADA" else "EDITAR CATEGORIA",
+        icon = Icons.Default.Category,
+        accent = if (type == TransactionType.INCOME) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("category_editor_dialog"),
+        maxBodyHeight = 440.dp,
+        footerContent = {
+            MetallicButton(
+                text = "Cancelar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            MetallicButton(
+                text = if (editingCategory == null) "Criar" else "Salvar",
+                tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                onClick = {
+                    val trimmed = name.trim()
+                    if (trimmed.isBlank()) {
+                        validationError = "Informe um nome válido para a categoria."
+                        return@MetallicButton
+                    }
+                    val duplicate = existingCategories.firstOrNull {
+                        it.id != editingCategory?.id &&
+                            it.type == type &&
+                            it.name.trim().equals(trimmed, ignoreCase = true)
+                    }
+                    if (duplicate != null) {
+                        validationError = if (duplicate.isArchived) {
+                            "Já existe uma categoria arquivada '$trimmed' para ${type.labelPt()}. Reative-a em Gerenciar Categorias."
+                        } else {
+                            "Já existe uma categoria '$trimmed' para ${type.labelPt()}."
+                        }
+                        return@MetallicButton
+                    }
+                    onConfirm(trimmed, type, iconKey, colorHex)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("category_save_button")
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("category_editor_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = if (type == TransactionType.INCOME) SteelAccent.EMERALD else SteelAccent.CRIMSON,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = if (editingCategory == null) "NOVA CATEGORIA PERSONALIZADA" else "EDITAR CATEGORIA",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
-                        )
-                        EngravedText(
-                            text = if (editingCategory == null) "Cadastrar Categoria" else editingCategory.name,
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
 
                 Column(
                     modifier = Modifier
@@ -316,50 +319,6 @@ fun CategoryEditorDialog(
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MetallicButton(
-                        text = "Cancelar",
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetallicButton(
-                        text = if (editingCategory == null) "Criar" else "Salvar",
-                        tone = if (type == TransactionType.INCOME) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
-                        onClick = {
-                            val trimmed = name.trim()
-                            if (trimmed.isBlank()) {
-                                validationError = "Informe um nome válido para a categoria."
-                                return@MetallicButton
-                            }
-                            val duplicate = existingCategories.firstOrNull {
-                                it.id != editingCategory?.id &&
-                                    it.type == type &&
-                                    it.name.trim().equals(trimmed, ignoreCase = true)
-                            }
-                            if (duplicate != null) {
-                                validationError = if (duplicate.isArchived) {
-                                    "Já existe uma categoria arquivada '$trimmed' para ${type.labelPt()}. Reative-a em Gerenciar Categorias."
-                                } else {
-                                    "Já existe uma categoria '$trimmed' para ${type.labelPt()}."
-                                }
-                                return@MetallicButton
-                            }
-                            onConfirm(trimmed, type, iconKey, colorHex)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("category_save_button")
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -390,45 +349,24 @@ fun ManageCategoriesDialog(
             .sortedWith(compareBy<CategoryEntity> { it.isArchived }.thenBy { !it.isCustom }.thenBy { it.name.lowercase() })
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Categorias",
+        subtitle = "ESTRUTURA & PERSONALIZAÇÃO",
+        icon = Icons.Default.Category,
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("manage_categories_dialog"),
+        maxBodyHeight = 520.dp,
+        footerContent = {
+            MetallicButton(
+                text = "Concluir",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .testTag("manage_categories_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.CYAN,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = "ESTRUTURA & PERSONALIZAÇÃO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
-                        )
-                        EngravedText(
-                            text = "Categorias",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -580,15 +518,6 @@ fun ManageCategoriesDialog(
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                MetallicButton(
-                    text = "Concluir",
-                    tone = FinancialTone.NEUTRAL,
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
         }
     }
 
@@ -631,48 +560,37 @@ fun DeleteTransactionConfirmDialog(
     val colors = LocalVexFinColors.current
     var reason by remember { mutableStateOf("") }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Confirmar Exclusão",
+        subtitle = "EXCLUSÃO LÓGICA AUDITÁVEL",
+        icon = Icons.Default.Warning,
+        titleTone = FinancialTone.NEGATIVE,
+        accent = SteelAccent.CRIMSON,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("delete_tx_confirm_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Voltar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            MetallicButton(
+                text = "Excluir Lançamento",
+                icon = Icons.Default.DeleteOutline,
+                tone = FinancialTone.NEGATIVE,
+                onClick = { onConfirmCancel(reason) },
+                modifier = Modifier
+                    .weight(1.3f)
+                    .testTag("delete_tx_confirm_button")
+            )
+        }
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("delete_tx_confirm_dialog"),
-            contentAlignment = Alignment.Center
+                .verticalScroll(rememberScrollState())
         ) {
-            MetallicSteelCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.CRIMSON,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = colors.expenseRedBright,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        EngravedText(
-                            text = "Confirmar Exclusão",
-                            style = MaterialTheme.typography.titleLarge,
-                            tone = FinancialTone.NEGATIVE
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
 
                 DebossedWellBox(
                     modifier = Modifier.fillMaxWidth(),
@@ -730,29 +648,6 @@ fun DeleteTransactionConfirmDialog(
                     colors = dialogTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MetallicButton(
-                        text = "Voltar",
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetallicButton(
-                        text = "Excluir Lançamento",
-                        icon = Icons.Default.DeleteOutline,
-                        tone = FinancialTone.NEGATIVE,
-                        onClick = { onConfirmCancel(reason) },
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .testTag("delete_tx_confirm_button")
-                    )
-                }
-            }
         }
     }
 }
@@ -766,52 +661,61 @@ fun ProtectedTransactionDialog(
     onNavigateToVehicles: (() -> Unit)? = null
 ) {
     val colors = LocalVexFinColors.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("protected_tx_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
+    VexFinUnifiedDialogShell(
+        title = "Registro Protegido",
+        subtitle = "BLOQUEIO DE INTEGRIDADE",
+        icon = Icons.Default.Lock,
+        titleTone = FinancialTone.WARNING,
+        accent = SteelAccent.AMBER,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("protected_tx_dialog"),
+        footerContent = {
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.AMBER,
-                contentPadding = PaddingValues(18.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (onNavigateToVehicles != null) {
+                    MetallicButton(
+                        text = "Ir para Veículos / Reembolsos",
+                        icon = Icons.Default.DirectionsCar,
+                        tone = FinancialTone.TELEMETRY,
+                        onClick = {
+                            onDismiss()
+                            onNavigateToVehicles()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = colors.warningAmber,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        EngravedText(
-                            text = "Registro Protegido",
-                            style = MaterialTheme.typography.titleLarge,
-                            tone = FinancialTone.WARNING
+                    if (onOpenHistory != null) {
+                        MetallicButton(
+                            text = "Ver Histórico",
+                            icon = Icons.Default.History,
+                            tone = FinancialTone.NEUTRAL,
+                            onClick = {
+                                onDismiss()
+                                onOpenHistory()
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
+                    MetallicButton(
+                        text = "Fechar",
+                        tone = FinancialTone.NEUTRAL,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+    ) {
 
                 DebossedWellBox(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 12.dp,
+                    cornerRadius = 7.dp,
                     accent = SteelAccent.AMBER,
                     contentPadding = PaddingValues(12.dp)
                 ) {
@@ -823,47 +727,6 @@ fun ProtectedTransactionDialog(
                         color = colors.textPrimary
                     )
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (onNavigateToVehicles != null) {
-                        MetallicButton(
-                            text = "Ir para Veículos / Reembolsos",
-                            icon = Icons.Default.DirectionsCar,
-                            tone = FinancialTone.TELEMETRY,
-                            onClick = {
-                                onDismiss()
-                                onNavigateToVehicles()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (onOpenHistory != null) {
-                            MetallicButton(
-                                text = "Ver Histórico",
-                                icon = Icons.Default.History,
-                                tone = FinancialTone.NEUTRAL,
-                                onClick = {
-                                    onDismiss()
-                                    onOpenHistory()
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        MetallicButton(
-                            text = "Fechar",
-                            tone = FinancialTone.NEUTRAL,
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -874,54 +737,22 @@ fun TransactionHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalVexFinColors.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = transaction.title,
+        subtitle = "HISTÓRICO DO LANÇAMENTO",
+        icon = Icons.Default.History,
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("transaction_history_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Fechar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .testTag("transaction_history_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.CYAN,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = colors.telemetryCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            EngravedLabel(
-                                text = "HISTÓRICO DO LANÇAMENTO",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.telemetryCyan
-                            )
-                            EngravedText(
-                                text = transaction.title,
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
 
                 if (logs.isEmpty()) {
                     DebossedWellBox(
@@ -1035,15 +866,5 @@ fun TransactionHistoryDialog(
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                MetallicButton(
-                    text = "Fechar",
-                    tone = FinancialTone.NEUTRAL,
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
     }
 }

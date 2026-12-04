@@ -18,7 +18,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
@@ -27,7 +26,6 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,8 +44,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.integration.adx.AdxAuthenticityStatus
 import com.example.integration.adx.AdxCryptoSecurity
 import com.example.integration.adx.AdxDiagnosticPreview
@@ -77,62 +73,61 @@ fun AdxImportDialog(
     val colors = LocalVexFinColors.current
     var showIssueDetails by remember { mutableStateOf(false) }
 
-    Dialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = preview?.sourceFileName ?: committedReceipt?.packageId ?: "Pacote ADX",
+        subtitle = if (committedReceipt != null) "IMPORTAÇÃO ADX 1.0 CONCLUÍDA" else "DIAGNÓSTICO & DRY-RUN ADX 1.0",
+        icon = Icons.Default.VerifiedUser,
+        accent = when {
+            committedReceipt?.overallStatus == AdxReceiptStatusV1.ACCEPTED -> SteelAccent.EMERALD
+            committedReceipt?.overallStatus == AdxReceiptStatusV1.PARTIAL_ACK -> SteelAccent.AMBER
+            preview?.canConfirmImport == false && committedReceipt == null -> SteelAccent.CRIMSON
+            else -> SteelAccent.CYAN
+        },
+        onDismiss = onDismiss,
+        closeEnabled = !isBusy,
+        closeTestTag = "adx_import_close_btn",
+        closeContentDescription = "Fechar importação ADX",
+        maxBodyHeight = 540.dp,
+        modifier = Modifier.testTag("adx_import_dialog"),
+        footerContent = {
+            if (committedReceipt != null) {
+                MetallicButton(
+                    text = "Exportar e Compartilhar ADX Receipt",
+                    icon = Icons.Default.Share,
+                    tone = FinancialTone.POSITIVE,
+                    enabled = !isBusy,
+                    onClick = { onShareReceipt(committedReceipt) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("adx_share_receipt_btn")
+                )
+            } else {
+                MetallicButton(
+                    text = "Cancelar",
+                    tone = FinancialTone.NEUTRAL,
+                    enabled = !isBusy,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                )
+                MetallicButton(
+                    text = "Confirmar",
+                    icon = Icons.Default.VerifiedUser,
+                    tone = FinancialTone.POSITIVE,
+                    enabled = !isBusy && (preview?.canConfirmImport == true),
+                    onClick = onConfirmImport,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("adx_confirm_import_btn")
+                )
+            }
+        }
     ) {
-        MetallicSteelCard(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 720.dp)
-                .testTag("adx_import_dialog"),
-            cornerRadius = 22.dp,
-            accent = when {
-                committedReceipt?.overallStatus == AdxReceiptStatusV1.ACCEPTED -> SteelAccent.EMERALD
-                committedReceipt?.overallStatus == AdxReceiptStatusV1.PARTIAL_ACK -> SteelAccent.AMBER
-                preview?.canConfirmImport == false && committedReceipt == null -> SteelAccent.CRIMSON
-                else -> SteelAccent.CYAN
-            },
-            contentPadding = PaddingValues(18.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = if (committedReceipt != null) "IMPORTAÇÃO ADX 1.0 CONCLUÍDA" else "DIAGNÓSTICO & DRY-RUN ADX 1.0",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
-                        )
-                        EngravedText(
-                            text = preview?.sourceFileName ?: committedReceipt?.packageId ?: "Pacote ADX",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1
-                        )
-                    }
-                    IconButton(
-                        onClick = { if (!isBusy) onDismiss() },
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("adx_import_close_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fechar importação ADX",
-                            tint = colors.steelHighlight
-                        )
-                    }
-                }
 
                 if (isBusy) {
                     DebossedWellBox(
@@ -378,48 +373,7 @@ fun AdxImportDialog(
                         }
                     }
                 }
-
-                EngravedDivider()
-
-                // Action Buttons
-                if (committedReceipt != null) {
-                    MetallicButton(
-                        text = "Exportar e Compartilhar ADX Receipt",
-                        icon = Icons.Default.Share,
-                        tone = FinancialTone.POSITIVE,
-                        enabled = !isBusy,
-                        onClick = { onShareReceipt(committedReceipt) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("adx_share_receipt_btn")
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MetallicButton(
-                            text = "Cancelar",
-                            tone = FinancialTone.NEUTRAL,
-                            enabled = !isBusy,
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetallicButton(
-                            text = "Confirmar",
-                            icon = Icons.Default.VerifiedUser,
-                            tone = FinancialTone.POSITIVE,
-                            enabled = !isBusy && (preview?.canConfirmImport == true),
-                            onClick = onConfirmImport,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("adx_confirm_import_btn")
-                        )
-                    }
-                }
             }
-        }
     }
 }
 
@@ -472,44 +426,29 @@ fun AdxTrustPairingDialog(
         "=== IDENTIDADE CRIPTOGRÁFICA VEXFIN (ADX 1.0) ===\nDispositivo/Aplicativo: VexFin\nAlgoritmo: ECDSA P-256 (secp256r1)\nFingerprint SHA-256:\n$displayFingerprint"
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Pareamento de Chaves ADX",
+        subtitle = "SEGURANÇA CRIPTOGRÁFICA • ECDSA P-256",
+        icon = Icons.Default.Key,
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        maxBodyHeight = 540.dp,
+        modifier = Modifier.testTag("adx_trust_pairing_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Fechar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     ) {
-        MetallicSteelCard(
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .testTag("adx_trust_pairing_dialog"),
-            cornerRadius = 22.dp,
-            accent = SteelAccent.CYAN,
-            contentPadding = PaddingValues(18.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = "SEGURANÇA CRIPTOGRÁFICA • ECDSA P-256",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
-                        )
-                        EngravedText(
-                            text = "Pareamento de Chaves ADX",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.steelHighlight)
-                    }
-                }
 
                 // SEÇÃO: IDENTIDADE CRIPTOGRÁFICA VEXFIN
                 DebossedWellBox(
@@ -694,6 +633,5 @@ fun AdxTrustPairingDialog(
                     }
                 }
             }
-        }
     }
 }

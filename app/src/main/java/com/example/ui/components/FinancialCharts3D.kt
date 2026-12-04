@@ -13,8 +13,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,7 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -259,12 +257,24 @@ internal fun DrawScope.draw3DMetallicColumn(
     baseColor: Color,
     depthX: Float,
     depthY: Float,
-    isHighlighted: Boolean = false
+    isHighlighted: Boolean = false,
+    selectionWeight: Float = if (isHighlighted) 1f else 0f,
+    dimUnselected: Boolean = false
 ) {
     if (width <= 0.5f || height <= 0.5f) return
 
+    val w = selectionWeight.coerceIn(0f, 1f)
+    val liftPx = if (dimUnselected && height > 1.5f) 2.5.dp.toPx() * w else 0f
+    val effectiveTop = top - liftPx
+    val effectiveHeight = height + liftPx
+    val effectiveColor = if (dimUnselected && w < 0.99f) {
+        baseColor.darkenMetallic((1f - w) * 0.22f)
+    } else {
+        baseColor
+    }
+
     val right = left + width
-    val bottom = top + height
+    val bottom = effectiveTop + effectiveHeight
     val dx = depthX.coerceAtLeast(2.dp.toPx())
     val dy = depthY.coerceAtLeast(1.5.dp.toPx())
 
@@ -280,8 +290,8 @@ internal fun DrawScope.draw3DMetallicColumn(
 
     // 2. Right 3D extruded shaded metallic wall
     val rightWallPath = Path().apply {
-        moveTo(right, top)
-        lineTo(right + dx, top - dy)
+        moveTo(right, effectiveTop)
+        lineTo(right + dx, effectiveTop - dy)
         lineTo(right + dx, bottom - dy)
         lineTo(right, bottom)
         close()
@@ -290,31 +300,31 @@ internal fun DrawScope.draw3DMetallicColumn(
         path = rightWallPath,
         brush = Brush.verticalGradient(
             colors = listOf(
-                baseColor.darkenMetallic(0.38f),
-                baseColor.darkenMetallic(0.64f)
+                effectiveColor.darkenMetallic(0.38f),
+                effectiveColor.darkenMetallic(0.64f)
             ),
-            startY = top - dy,
+            startY = effectiveTop - dy,
             endY = bottom
         )
     )
 
     // 3. Top 3D perspective cap (catching directional overhead steel light)
     val topCapPath = Path().apply {
-        moveTo(left, top)
-        lineTo(left + dx, top - dy)
-        lineTo(right + dx, top - dy)
-        lineTo(right, top)
+        moveTo(left, effectiveTop)
+        lineTo(left + dx, effectiveTop - dy)
+        lineTo(right + dx, effectiveTop - dy)
+        lineTo(right, effectiveTop)
         close()
     }
     drawPath(
         path = topCapPath,
         brush = Brush.linearGradient(
             colors = listOf(
-                baseColor.lightenMetallic(if (isHighlighted) 0.42f else 0.34f),
-                baseColor.lightenMetallic(0.14f)
+                effectiveColor.lightenMetallic(0.34f + 0.08f * w),
+                effectiveColor.lightenMetallic(0.14f)
             ),
-            start = Offset(left, top - dy),
-            end = Offset(right + dx, top)
+            start = Offset(left, effectiveTop - dy),
+            end = Offset(right + dx, effectiveTop)
         )
     )
 
@@ -322,40 +332,40 @@ internal fun DrawScope.draw3DMetallicColumn(
     drawRect(
         brush = Brush.verticalGradient(
             colors = listOf(
-                baseColor.lightenMetallic(if (isHighlighted) 0.14f else 0.08f),
-                baseColor,
-                baseColor.darkenMetallic(0.34f)
+                effectiveColor.lightenMetallic(0.08f + 0.06f * w),
+                effectiveColor,
+                effectiveColor.darkenMetallic(0.34f)
             ),
-            startY = top,
+            startY = effectiveTop,
             endY = bottom
         ),
-        topLeft = Offset(left, top),
-        size = Size(width, height)
+        topLeft = Offset(left, effectiveTop),
+        size = Size(width, effectiveHeight)
     )
 
     // 5. Machined metallic edge bevels (crisp top-front ridge + vertical corner crease)
     drawLine(
-        color = Color(if (isHighlighted) 0x7AFFFFFF else 0x52FFFFFF),
-        start = Offset(left, top + 0.5f),
-        end = Offset(right, top + 0.5f),
+        color = Color.White.copy(alpha = 0.32f + 0.16f * w),
+        start = Offset(left, effectiveTop + 0.5f),
+        end = Offset(right, effectiveTop + 0.5f),
         strokeWidth = 0.9.dp.toPx()
     )
     drawLine(
         color = Color(0x28FFFFFF),
-        start = Offset(left + 0.5f, top),
+        start = Offset(left + 0.5f, effectiveTop),
         end = Offset(left + 0.5f, bottom),
         strokeWidth = 0.75.dp.toPx()
     )
     drawLine(
         color = Color(0x5A030508),
-        start = Offset(right, top),
+        start = Offset(right, effectiveTop),
         end = Offset(right, bottom),
         strokeWidth = 0.8.dp.toPx()
     )
-    if (isHighlighted) {
+    if (w > 0.03f) {
         drawPath(
             path = topCapPath,
-            color = Color(0x66FFFFFF),
+            color = Color.White.copy(alpha = 0.40f * w),
             style = Stroke(width = 0.85.dp.toPx())
         )
     }
@@ -411,55 +421,51 @@ internal fun DrawScope.drawAutovexPointMarker(
     center: Offset,
     baselineY: Float,
     color: Color,
-    isHighlighted: Boolean
+    isHighlighted: Boolean,
+    highlightWeight: Float = if (isHighlighted) 1f else 0f
 ) {
-    if (isHighlighted) {
+    val w = highlightWeight.coerceIn(0f, 1f)
+    if (w > 0.03f) {
         drawLine(
-            color = color.copy(alpha = 0.34f),
+            color = color.copy(alpha = 0.36f * w),
             start = Offset(center.x, center.y),
             end = Offset(center.x, baselineY),
             strokeWidth = 1.dp.toPx(),
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
         )
-        // Grounded contact shadow under raised marker
+    }
+
+    val collarR = (3.8f + (6.0f - 3.8f) * w).dp.toPx()
+    val coreR = (2.6f + (3.8f - 2.6f) * w).dp.toPx()
+    val shadowOffX = (0.7f + 0.3f * w).dp.toPx()
+    val shadowOffY = (1.0f + 0.5f * w).dp.toPx()
+
+    // Grounded contact shadow under raised marker
+    drawCircle(
+        color = Color(0xFF020408).copy(alpha = 0.33f + 0.09f * w),
+        radius = collarR + 0.2.dp.toPx(),
+        center = Offset(center.x + shadowOffX, center.y + shadowOffY)
+    )
+    drawCircle(color = Color(0xFF10141B), radius = collarR, center = center)
+
+    if (w > 0.03f) {
         drawCircle(
-            color = Color(0x66020408),
-            radius = 6.2.dp.toPx(),
-            center = Offset(center.x + 1.dp.toPx(), center.y + 1.5.dp.toPx())
-        )
-        drawCircle(color = Color(0xFF10141B), radius = 6.dp.toPx(), center = center)
-        drawCircle(
-            color = color.copy(alpha = 0.72f),
-            radius = 6.dp.toPx(),
+            color = color.copy(alpha = 0.72f * w),
+            radius = collarR,
             center = center,
             style = Stroke(width = 1.2.dp.toPx())
         )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(color.lightenMetallic(0.45f), color, color.darkenMetallic(0.35f)),
-                center = Offset(center.x - 1.2.dp.toPx(), center.y - 1.2.dp.toPx()),
-                radius = 4.2.dp.toPx()
-            ),
-            radius = 3.8.dp.toPx(),
-            center = center
-        )
-    } else {
-        drawCircle(
-            color = Color(0x55020408),
-            radius = 3.8.dp.toPx(),
-            center = Offset(center.x + 0.7.dp.toPx(), center.y + 1.dp.toPx())
-        )
-        drawCircle(color = Color(0xFF10141B), radius = 3.8.dp.toPx(), center = center)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(color.lightenMetallic(0.38f), color, color.darkenMetallic(0.30f)),
-                center = Offset(center.x - 0.8.dp.toPx(), center.y - 0.8.dp.toPx()),
-                radius = 3.dp.toPx()
-            ),
-            radius = 2.6.dp.toPx(),
-            center = center
-        )
     }
+
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(color.lightenMetallic(0.38f + 0.07f * w), color, color.darkenMetallic(0.30f + 0.05f * w)),
+            center = Offset(center.x - (0.8f + 0.4f * w).dp.toPx(), center.y - (0.8f + 0.4f * w).dp.toPx()),
+            radius = coreR + 0.4.dp.toPx()
+        ),
+        radius = coreR,
+        center = center
+    )
 }
 
 /**
@@ -524,11 +530,16 @@ fun CategoryDonutChart3D(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
     val animProgress = remember(items) { Animatable(0f) }
 
-    LaunchedEffect(items) {
-        animProgress.snapTo(0f)
-        animProgress.animateTo(1f, tween(durationMillis = 720, easing = FastOutSlowInEasing))
+    LaunchedEffect(items, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            animProgress.snapTo(0f)
+        } else {
+            animProgress.snapTo(0f)
+            animProgress.animateTo(1f, tween(durationMillis = 950, easing = FastOutSlowInEasing))
+        }
     }
 
     if (items.isEmpty()) {
@@ -555,7 +566,9 @@ fun CategoryDonutChart3D(
     val totalCents = items.sumOf { it.amountCents }
 
     DebossedWellBox(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(viewportModifier),
         cornerRadius = 8.dp,
         contentPadding = PaddingValues(12.dp)
     ) {
@@ -698,12 +711,12 @@ fun CategoryDonutChart3D(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted
                     )
-                    EngravedText(
-                        text = CurrencyFormatter.formatCents(totalCents),
+                    AnimatedEngravedCurrency(
+                        amountCents = totalCents,
                         style = MaterialTheme.typography.labelMedium,
                         tone = FinancialTone.NEGATIVE,
+                        justified = false,
                         textAlign = TextAlign.Center,
-                        autoSize = true,
                         minAutoSizeSp = 8.5.sp
                     )
                 }
@@ -744,12 +757,13 @@ fun CategoryDonutChart3D(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        EngravedText(
+                        AnimatedEngravedValue(
                             text = "${share.toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
                             tone = FinancialTone.NEUTRAL,
                             textAlign = TextAlign.End,
                             autoSize = true,
+                            durationMillis = 740,
                             modifier = Modifier.width(38.dp)
                         )
                     }
@@ -799,6 +813,8 @@ fun CategoryExpenseHorizontalBarChart(
         }
     }
 
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+
     AnimatedContent(
         targetState = items,
         contentKey = { it.isEmpty() },
@@ -810,6 +826,7 @@ fun CategoryExpenseHorizontalBarChart(
         label = "expense_bars_empty_transition",
         modifier = modifier
             .fillMaxWidth()
+            .then(viewportModifier)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -851,6 +868,7 @@ fun CategoryExpenseHorizontalBarChart(
                             index = index,
                             maxAmountCents = maxAmountCents,
                             sweepProgress = updateSweepProgress.value,
+                            hasEnteredViewport = hasEnteredViewport,
                             valueTone = valueTone,
                             onBarClick = onBarClick
                         )
@@ -874,6 +892,7 @@ private fun AnimatedExpenseClassBarRow(
     index: Int,
     maxAmountCents: Long,
     sweepProgress: Float,
+    hasEnteredViewport: Boolean,
     valueTone: FinancialTone,
     onBarClick: (CategoryBreakdownItem) -> Unit
 ) {
@@ -893,8 +912,8 @@ private fun AnimatedExpenseClassBarRow(
     )
 
     var revealed by remember(item.categoryId) { mutableStateOf(false) }
-    LaunchedEffect(item.categoryId) {
-        if (!revealed) {
+    LaunchedEffect(item.categoryId, hasEnteredViewport) {
+        if (hasEnteredViewport && !revealed) {
             delay((index * 45L).coerceAtMost(240L))
             revealed = true
         }
@@ -917,25 +936,18 @@ private fun AnimatedExpenseClassBarRow(
 
     val animatedShare by animateFloatAsState(
         targetValue = if (revealed) item.sharePercent else 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing),
         label = "expense_bar_share_${item.categoryId}"
     )
-
-    val interactionSource = remember(item.categoryId) { MutableInteractionSource() }
 
     DebossedWellBox(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .clip(asymmetricChamferShape(8.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = colors.steelHighlight),
-                onClick = { onBarClick(item) }
-            )
             .testTag("expense_bar_${item.categoryId}"),
         cornerRadius = 12.dp,
         accent = SteelAccent.NONE,
+        onClick = { onBarClick(item) },
         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 9.dp)
     ) {
         // Header Row: Color indicator + Category Name + Count | Attached R$ Value + Share % + Chevron
@@ -1167,11 +1179,16 @@ fun MonthlyEvolutionBarChart3D(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
     val animProgress = remember(points) { Animatable(0f) }
 
-    LaunchedEffect(points) {
-        animProgress.snapTo(0f)
-        animProgress.animateTo(1f, tween(durationMillis = 760, easing = FastOutSlowInEasing))
+    LaunchedEffect(points, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            animProgress.snapTo(0f)
+        } else {
+            animProgress.snapTo(0f)
+            animProgress.animateTo(1f, tween(durationMillis = 760, easing = FastOutSlowInEasing))
+        }
     }
 
     val maxVal = points.maxOfOrNull { max(it.incomeCents, it.expenseCents) } ?: 0L
@@ -1196,7 +1213,9 @@ fun MonthlyEvolutionBarChart3D(
     }
 
     DebossedWellBox(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(viewportModifier),
         cornerRadius = 8.dp,
         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp)
     ) {
@@ -1318,13 +1337,27 @@ fun CashFlowTimelineChart3D(
     val colors = LocalVexFinColors.current
     if (points.isEmpty()) return
 
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val lineProgress = remember(points) { Animatable(0f) }
+
+    LaunchedEffect(points, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            lineProgress.snapTo(0f)
+        } else {
+            lineProgress.snapTo(0f)
+            lineProgress.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+        }
+    }
+
     val minVal = points.minOf { it.closingBalanceCents }
     val maxVal = points.maxOf { it.closingBalanceCents }
     val span = (maxVal - minVal).coerceAtLeast(100L)
     val lineColor = if (points.last().closingBalanceCents >= 0L) colors.incomeGreen else colors.expenseRed
 
     DebossedWellBox(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(viewportModifier),
         cornerRadius = 8.dp,
         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp)
     ) {
@@ -1376,21 +1409,23 @@ fun CashFlowTimelineChart3D(
                 Offset(x, y)
             }
 
-            drawAutovexLuminousLine(
-                coords = coords,
-                baselineY = baselineY,
-                lineColor = lineColor,
-                drawAreaFill = true
-            )
-
-            coords.forEachIndexed { idx, pt ->
-                val pinColor = if (points[idx].isProjected) colors.telemetryCyan else lineColor
-                drawAutovexPointMarker(
-                    center = pt,
+            clipRect(right = size.width * lineProgress.value) {
+                drawAutovexLuminousLine(
+                    coords = coords,
                     baselineY = baselineY,
-                    color = pinColor,
-                    isHighlighted = idx == coords.lastIndex
+                    lineColor = lineColor,
+                    drawAreaFill = true
                 )
+
+                coords.forEachIndexed { idx, pt ->
+                    val pinColor = if (points[idx].isProjected) colors.telemetryCyan else lineColor
+                    drawAutovexPointMarker(
+                        center = pt,
+                        baselineY = baselineY,
+                        color = pinColor,
+                        isHighlighted = idx == coords.lastIndex
+                    )
+                }
             }
         }
 
@@ -1413,7 +1448,7 @@ fun CashFlowTimelineChart3D(
                         autoSize = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    EngravedText(
+                    AnimatedEngravedValue(
                         text = CurrencyFormatter.formatCents(pt.closingBalanceCents),
                         style = NumericCompactStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                         tone = if (pt.closingBalanceCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,

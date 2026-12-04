@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,8 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.domain.export.CsvExportDataset
 import com.example.domain.export.ExportArtifact
 import com.example.domain.export.ExportFormat
@@ -86,56 +82,60 @@ fun ReportExportDialog(
         mutableStateOf(defaultCsvDatasetForPdfSections(currentTabSections))
     }
 
-    Dialog(
-        onDismissRequest = { if (!isExporting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Exportar Relatório VexFin",
+        subtitle = "EXPORTAÇÃO & COMPARTILHAMENTO",
+        icon = if (selectedFormat == ExportFormat.PDF) Icons.Default.PictureAsPdf else Icons.Default.TableChart,
+        accent = if (selectedFormat == ExportFormat.PDF) SteelAccent.CYAN else SteelAccent.EMERALD,
+        onDismiss = onDismiss,
+        closeEnabled = !isExporting,
+        closeTestTag = "export_dialog_close_btn",
+        closeContentDescription = "Fechar janela de exportação",
+        maxBodyHeight = 520.dp,
+        modifier = Modifier.testTag("report_export_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = if (selectedFormat == ExportFormat.PDF) "Gerar PDF" else "Gerar CSV",
+                icon = if (selectedFormat == ExportFormat.PDF) Icons.Default.PictureAsPdf else Icons.Default.TableChart,
+                tone = if (selectedFormat == ExportFormat.PDF) FinancialTone.TELEMETRY else FinancialTone.POSITIVE,
+                enabled = !isExporting,
+                onClick = {
+                    if (selectedFormat == ExportFormat.PDF) {
+                        val ordered = PdfReportSection.entries.filter { it in selectedPdfSections }
+                        onGeneratePdf(ordered, false)
+                    } else {
+                        onGenerateCsv(selectedCsvDataset, false)
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("export_generate_only_btn")
+            )
+            MetallicButton(
+                text = "Gerar e Compartilhar",
+                icon = Icons.Default.Share,
+                tone = FinancialTone.POSITIVE,
+                enabled = !isExporting,
+                onClick = {
+                    if (selectedFormat == ExportFormat.PDF) {
+                        val ordered = PdfReportSection.entries.filter { it in selectedPdfSections }
+                        onGeneratePdf(ordered, true)
+                    } else {
+                        onGenerateCsv(selectedCsvDataset, true)
+                    }
+                },
+                modifier = Modifier
+                    .weight(1.2f)
+                    .testTag("export_generate_and_share_btn")
+            )
+        }
     ) {
-        MetallicSteelCard(
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 690.dp)
-                .testTag("report_export_dialog"),
-            cornerRadius = 22.dp,
-            accent = if (selectedFormat == ExportFormat.PDF) SteelAccent.CYAN else SteelAccent.EMERALD,
-            contentPadding = PaddingValues(18.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = "EXPORTAÇÃO & COMPARTILHAMENTO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan
-                        )
-                        EngravedText(
-                            text = "Exportar Relatório VexFin",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    IconButton(
-                        onClick = { if (!isExporting) onDismiss() },
-                        enabled = !isExporting,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("export_dialog_close_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fechar janela de exportação",
-                            tint = colors.steelHighlight
-                        )
-                    }
-                }
 
                 // Format Switcher (PDF / CSV)
                 Row(
@@ -428,50 +428,6 @@ fun ReportExportDialog(
                         }
                     }
                 }
-
-                EngravedDivider()
-
-                // Primary Actions (Generate / Generate & Share)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MetallicButton(
-                        text = if (selectedFormat == ExportFormat.PDF) "Gerar PDF" else "Gerar CSV",
-                        icon = if (selectedFormat == ExportFormat.PDF) Icons.Default.PictureAsPdf else Icons.Default.TableChart,
-                        tone = if (selectedFormat == ExportFormat.PDF) FinancialTone.TELEMETRY else FinancialTone.POSITIVE,
-                        enabled = !isExporting,
-                        onClick = {
-                            if (selectedFormat == ExportFormat.PDF) {
-                                val ordered = PdfReportSection.entries.filter { it in selectedPdfSections }
-                                onGeneratePdf(ordered, false)
-                            } else {
-                                onGenerateCsv(selectedCsvDataset, false)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("export_generate_only_btn")
-                    )
-                    MetallicButton(
-                        text = "Gerar e Compartilhar",
-                        icon = Icons.Default.Share,
-                        tone = FinancialTone.POSITIVE,
-                        enabled = !isExporting,
-                        onClick = {
-                            if (selectedFormat == ExportFormat.PDF) {
-                                val ordered = PdfReportSection.entries.filter { it in selectedPdfSections }
-                                onGeneratePdf(ordered, true)
-                            } else {
-                                onGenerateCsv(selectedCsvDataset, true)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("export_generate_and_share_btn")
-                    )
-                }
             }
-        }
     }
 }

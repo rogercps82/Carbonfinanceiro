@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,6 +30,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -89,7 +96,19 @@ fun InteractiveEvolutionChart3D(
     val selExp = expOf(selected)
     val selNet = netOf(selected)
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val chartProgress = remember(points, regime) { Animatable(0f) }
+
+    LaunchedEffect(points, regime, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            chartProgress.snapTo(0f)
+        } else {
+            chartProgress.snapTo(0f)
+            chartProgress.animateTo(1f, tween(durationMillis = 820, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth().then(viewportModifier)) {
         // Accessible numeric telemetry readout for the selected month
         DebossedWellBox(
             modifier = Modifier
@@ -173,6 +192,16 @@ fun InteractiveEvolutionChart3D(
             )
             Spacer(modifier = Modifier.height(6.dp))
 
+            val selectionWeights = key(points.size) {
+                points.indices.map { idx ->
+                    animateFloatAsState(
+                        targetValue = if (idx == selectedIndex) 1f else 0f,
+                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                        label = "evo_sel_$idx"
+                    ).value
+                }
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,19 +231,20 @@ fun InteractiveEvolutionChart3D(
 
                 points.forEachIndexed { idx, pt ->
                     val centerX = idx * groupW + groupW / 2f - depthX * 0.3f
+                    val selW = selectionWeights.getOrElse(idx) { 0f }
                     val isSelected = idx == selectedIndex
 
-                    if (isSelected) {
+                    if (selW > 0.02f) {
                         drawRoundRect(
-                            color = Color(0x12FFFFFF),
+                            color = Color.White.copy(alpha = 0.09f * selW),
                             topLeft = Offset(idx * groupW + 2.dp.toPx(), chartTop - 2.dp.toPx()),
                             size = Size((groupW - 4.dp.toPx()).coerceAtLeast(4f), usableH + 4.dp.toPx()),
                             cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                         )
                     }
 
-                    val incH = ((incOf(pt).toFloat() / maxBar.toFloat()) * usableH)
-                        .coerceAtLeast(if (incOf(pt) > 0L) 5.dp.toPx() else 0f)
+                    val incH = ((incOf(pt).toFloat() / maxBar.toFloat()) * usableH * chartProgress.value)
+                        .coerceAtLeast(if (incOf(pt) > 0L) 5.dp.toPx() * chartProgress.value else 0f)
                     if (incH > 0f) {
                         val leftX = centerX - barW - pairGap * 0.5f
                         val topY = chartBottom - incH
@@ -226,12 +256,14 @@ fun InteractiveEvolutionChart3D(
                             baseColor = colors.incomeGreen,
                             depthX = depthX,
                             depthY = depthY,
-                            isHighlighted = isSelected
+                            isHighlighted = isSelected,
+                            selectionWeight = selW,
+                            dimUnselected = true
                         )
                     }
 
-                    val expH = ((expOf(pt).toFloat() / maxBar.toFloat()) * usableH)
-                        .coerceAtLeast(if (expOf(pt) > 0L) 5.dp.toPx() else 0f)
+                    val expH = ((expOf(pt).toFloat() / maxBar.toFloat()) * usableH * chartProgress.value)
+                        .coerceAtLeast(if (expOf(pt) > 0L) 5.dp.toPx() * chartProgress.value else 0f)
                     if (expH > 0f) {
                         val rightX = centerX + pairGap * 0.5f
                         val topY = chartBottom - expH
@@ -243,7 +275,9 @@ fun InteractiveEvolutionChart3D(
                             baseColor = colors.expenseRed,
                             depthX = depthX,
                             depthY = depthY,
-                            isHighlighted = isSelected
+                            isHighlighted = isSelected,
+                            selectionWeight = selW,
+                            dimUnselected = true
                         )
                     }
 
@@ -253,21 +287,25 @@ fun InteractiveEvolutionChart3D(
                 }
 
                 // Precision net-result trajectory line over the 3D grouped columns
-                drawAutovexLuminousLine(
-                    coords = netCoords,
-                    baselineY = chartBottom,
-                    lineColor = colors.telemetryCyan,
-                    drawAreaFill = false
-                )
-
-                netCoords.forEachIndexed { idx, offset ->
-                    val nodeColor = if (netOf(points[idx]) >= 0L) colors.telemetryCyan else colors.expenseRedBright
-                    drawAutovexPointMarker(
-                        center = offset,
+                clipRect(right = size.width * chartProgress.value) {
+                    drawAutovexLuminousLine(
+                        coords = netCoords,
                         baselineY = chartBottom,
-                        color = nodeColor,
-                        isHighlighted = idx == selectedIndex
+                        lineColor = colors.telemetryCyan,
+                        drawAreaFill = false
                     )
+
+                    netCoords.forEachIndexed { idx, offset ->
+                        val nodeColor = if (netOf(points[idx]) >= 0L) colors.telemetryCyan else colors.expenseRedBright
+                        val selW = selectionWeights.getOrElse(idx) { 0f }
+                        drawAutovexPointMarker(
+                            center = offset,
+                            baselineY = chartBottom,
+                            color = nodeColor,
+                            isHighlighted = idx == selectedIndex,
+                            highlightWeight = selW
+                        )
+                    }
                 }
             }
         }
@@ -322,7 +360,19 @@ fun BalanceEvolutionLineChart3D(
         else -> colors.expenseRed
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val lineProgress = remember(points, isCreditCardScope) { Animatable(0f) }
+
+    LaunchedEffect(points, isCreditCardScope, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            lineProgress.snapTo(0f)
+        } else {
+            lineProgress.snapTo(0f)
+            lineProgress.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth().then(viewportModifier)) {
         DebossedWellBox(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 11.dp,
@@ -374,6 +424,16 @@ fun BalanceEvolutionLineChart3D(
             )
             Spacer(modifier = Modifier.height(6.dp))
 
+            val selectionWeights = key(points.size) {
+                points.indices.map { idx ->
+                    animateFloatAsState(
+                        targetValue = if (idx == selectedIndex) 1f else 0f,
+                        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                        label = "bal_sel_$idx"
+                    ).value
+                }
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -400,21 +460,24 @@ fun BalanceEvolutionLineChart3D(
                     Offset(x, y)
                 }
 
-                drawAutovexLuminousLine(
-                    coords = coords,
-                    baselineY = baselineY,
-                    lineColor = lineColor,
-                    drawAreaFill = true
-                )
-
-                coords.forEachIndexed { idx, pt ->
-                    val isSel = idx == selectedIndex
-                    drawAutovexPointMarker(
-                        center = pt,
+                clipRect(right = size.width * lineProgress.value) {
+                    drawAutovexLuminousLine(
+                        coords = coords,
                         baselineY = baselineY,
-                        color = if (isSel) colors.telemetryCyan else lineColor,
-                        isHighlighted = isSel
+                        lineColor = lineColor,
+                        drawAreaFill = true
                     )
+
+                    coords.forEachIndexed { idx, pt ->
+                        val selW = selectionWeights.getOrElse(idx) { 0f }
+                        drawAutovexPointMarker(
+                            center = pt,
+                            baselineY = baselineY,
+                            color = lerp(lineColor, colors.telemetryCyan, selW),
+                            isHighlighted = idx == selectedIndex,
+                            highlightWeight = selW
+                        )
+                    }
                 }
             }
         }
@@ -455,8 +518,22 @@ fun ProjectedCashFlowChart3D(
     val span = (maxBal - minBal).coerceAtLeast(100L)
     val lineColor = if (buckets.any { it.isNegativeAlert }) colors.expenseRedBright else colors.incomeGreen
 
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val lineProgress = remember(buckets) { Animatable(0f) }
+
+    LaunchedEffect(buckets, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            lineProgress.snapTo(0f)
+        } else {
+            lineProgress.snapTo(0f)
+            lineProgress.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+        }
+    }
+
     DebossedWellBox(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(viewportModifier),
         cornerRadius = 13.dp,
         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp)
     ) {
@@ -507,22 +584,24 @@ fun ProjectedCashFlowChart3D(
                 Offset(x, y)
             }
 
-            drawAutovexLuminousLine(
-                coords = coords,
-                baselineY = baselineY,
-                lineColor = lineColor,
-                drawAreaFill = true
-            )
-
-            coords.forEachIndexed { idx, pt ->
-                val isAlert = buckets[idx].isNegativeAlert
-                val pinColor = if (isAlert) colors.expenseRedBright else colors.incomeGreen
-                drawAutovexPointMarker(
-                    center = pt,
+            clipRect(right = size.width * lineProgress.value) {
+                drawAutovexLuminousLine(
+                    coords = coords,
                     baselineY = baselineY,
-                    color = pinColor,
-                    isHighlighted = isAlert || idx == coords.lastIndex
+                    lineColor = lineColor,
+                    drawAreaFill = true
                 )
+
+                coords.forEachIndexed { idx, pt ->
+                    val isAlert = buckets[idx].isNegativeAlert
+                    val pinColor = if (isAlert) colors.expenseRedBright else colors.incomeGreen
+                    drawAutovexPointMarker(
+                        center = pt,
+                        baselineY = baselineY,
+                        color = pinColor,
+                        isHighlighted = isAlert || idx == coords.lastIndex
+                    )
+                }
             }
         }
 
@@ -544,7 +623,7 @@ fun ProjectedCashFlowChart3D(
                         autoSize = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    EngravedText(
+                    AnimatedEngravedValue(
                         text = CurrencyFormatter.formatCents(b.projectedClosingBalanceCents),
                         style = NumericCompactStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                         tone = if (b.isNegativeAlert) FinancialTone.NEGATIVE else FinancialTone.POSITIVE,
@@ -602,7 +681,19 @@ fun HistoricalIndicatorsChart3D(
         IndicatorChartMetric.NET -> if (sel.netCents >= 0L) colors.incomeGreen else colors.expenseRedBright
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val lineProgress = remember(points, metric) { Animatable(0f) }
+
+    LaunchedEffect(points, metric, hasEnteredViewport) {
+        if (!hasEnteredViewport) {
+            lineProgress.snapTo(0f)
+        } else {
+            lineProgress.snapTo(0f)
+            lineProgress.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth().then(viewportModifier)) {
         DebossedWellBox(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 11.dp,
@@ -645,6 +736,16 @@ fun HistoricalIndicatorsChart3D(
             )
             Spacer(modifier = Modifier.height(6.dp))
 
+            val selectionWeights = key(points.size) {
+                points.indices.map { idx ->
+                    animateFloatAsState(
+                        targetValue = if (idx == selectedIdx) 1f else 0f,
+                        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                        label = "hist_sel_$idx"
+                    ).value
+                }
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -671,20 +772,24 @@ fun HistoricalIndicatorsChart3D(
                     Offset(x, y)
                 }
 
-                drawAutovexLuminousLine(
-                    coords = coords,
-                    baselineY = baselineY,
-                    lineColor = lineColor,
-                    drawAreaFill = true
-                )
-
-                coords.forEachIndexed { idx, pt ->
-                    drawAutovexPointMarker(
-                        center = pt,
+                clipRect(right = size.width * lineProgress.value) {
+                    drawAutovexLuminousLine(
+                        coords = coords,
                         baselineY = baselineY,
-                        color = if (idx == selectedIdx) colors.textPrimary else lineColor,
-                        isHighlighted = idx == selectedIdx
+                        lineColor = lineColor,
+                        drawAreaFill = true
                     )
+
+                    coords.forEachIndexed { idx, pt ->
+                        val selW = selectionWeights.getOrElse(idx) { 0f }
+                        drawAutovexPointMarker(
+                            center = pt,
+                            baselineY = baselineY,
+                            color = lerp(lineColor, colors.textPrimary, selW),
+                            isHighlighted = idx == selectedIdx,
+                            highlightWeight = selW
+                        )
+                    }
                 }
             }
         }

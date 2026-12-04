@@ -3,7 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +61,7 @@ import com.example.domain.model.CurrencyFormatter
 import com.example.domain.model.HealthLevel
 import com.example.domain.model.HealthPillarInsight
 import com.example.domain.rules.FinancialRulesEngine
+import com.example.ui.components.AnimatedEngravedValue
 import com.example.ui.components.CategoryExpenseHorizontalBarChart
 import com.example.ui.components.CategoryExpensesDetailDialog
 import com.example.ui.components.DebossedWellBox
@@ -71,10 +71,12 @@ import com.example.ui.components.EngravedText
 import com.example.ui.components.FinancialTone
 import com.example.ui.components.MetallicButton
 import com.example.ui.components.MetallicFilterChip
+import com.example.ui.components.MetallicGaugeBar3D
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.NaturalSteelPlateBackground
 import com.example.ui.components.SteelAccent
 import com.example.ui.components.asymmetricChamferShape
+import com.example.ui.components.rememberViewportEntry
 import com.example.ui.theme.LocalVexFinColors
 import com.example.ui.theme.NumericCompactStyle
 import com.example.ui.theme.NumericHeroStyle
@@ -124,10 +126,11 @@ fun FinancialHealthHomeScreen(
         HealthLevel.NO_DATA -> FinancialTone.TELEMETRY to SteelAccent.CYAN
     }
 
-    val animatedScoreFraction by animateFloatAsState(
-        targetValue = if (visible && analysis.hasSufficientData) analysis.score / 100f else 0f,
-        animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-        label = "health_score_bar"
+    val (scoreEnteredViewport, scoreViewportModifier) = rememberViewportEntry()
+    val animatedScore by animateIntAsState(
+        targetValue = if (visible && scoreEnteredViewport && analysis.hasSufficientData) analysis.score else 0,
+        animationSpec = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+        label = "health_score_counter"
     )
 
     Box(
@@ -145,15 +148,15 @@ fun FinancialHealthHomeScreen(
                 .navigationBarsPadding()
                 .widthIn(max = 760.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("financial_health_home"),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Upper executive header sitting directly on the natural brushed steel plate
+            // Compact upper executive header sitting directly on the natural brushed steel plate
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .padding(top = 2.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -176,46 +179,54 @@ fun FinancialHealthHomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                EngravedText(
-                    text = stringResource(R.string.health_home_title),
-                    style = MaterialTheme.typography.headlineLarge,
-                    modifier = Modifier.testTag("health_home_title")
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val dotColor = when (healthTone) {
-                        FinancialTone.POSITIVE -> colors.incomeGreen
-                        FinancialTone.NEGATIVE -> colors.expenseRed
-                        FinancialTone.WARNING -> colors.warningAmber
-                        FinancialTone.TELEMETRY -> colors.telemetryCyan
-                        FinancialTone.NEUTRAL -> colors.textSecondary
-                    }
-                    Box(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EngravedText(
+                        text = stringResource(R.string.health_home_title),
+                        style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier
-                            .size(8.dp)
-                            .clip(asymmetricChamferShape(2.dp))
-                            .background(dotColor)
+                            .weight(1f)
+                            .testTag("health_home_title")
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    EngravedText(
-                        text = analysis.level.labelPt,
-                        style = MaterialTheme.typography.labelMedium,
-                        tone = healthTone,
-                        glowEnabled = true
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val dotColor = when (healthTone) {
+                            FinancialTone.POSITIVE -> colors.incomeGreen
+                            FinancialTone.NEGATIVE -> colors.expenseRed
+                            FinancialTone.WARNING -> colors.warningAmber
+                            FinancialTone.TELEMETRY -> colors.telemetryCyan
+                            FinancialTone.NEUTRAL -> colors.textSecondary
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(asymmetricChamferShape(2.dp))
+                                .background(dotColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        EngravedText(
+                            text = analysis.level.labelPt,
+                            style = MaterialTheme.typography.labelMedium,
+                            tone = healthTone,
+                            glowEnabled = true
+                        )
+                    }
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
             }
 
             // SIGNATURE FLOATING 3D BRUSHED-STEEL ANALYSIS CARD (NOT duplicating Painel totals)
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { 34 })
+                enter = fadeIn(tween(durationMillis = 420, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing),
+                        initialOffsetY = { 36 }
+                    )
             ) {
                 MetallicSteelCard(
                     modifier = Modifier.testTag("home_analysis_card"),
@@ -265,6 +276,7 @@ fun FinancialHealthHomeScreen(
                     DebossedWellBox(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(scoreViewportModifier)
                             .testTag("home_score_well"),
                         cornerRadius = 15.dp,
                         accent = healthAccent,
@@ -284,7 +296,7 @@ fun FinancialHealthHomeScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     EngravedText(
-                                        text = if (analysis.hasSufficientData) "${analysis.score}" else "—",
+                                        text = if (analysis.hasSufficientData) "$animatedScore" else "—",
                                         style = NumericHeroStyle,
                                         tone = healthTone,
                                         glowEnabled = true,
@@ -328,28 +340,27 @@ fun FinancialHealthHomeScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Clean executive health gauge bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(asymmetricChamferShape(4.dp))
-                                .background(colors.steelLight)
-                        ) {
-                            val barColor = when (healthTone) {
-                                FinancialTone.POSITIVE -> colors.incomeGreen
-                                FinancialTone.WARNING -> colors.warningAmber
-                                FinancialTone.NEGATIVE -> colors.expenseRed
-                                else -> colors.telemetryCyan
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(animatedScoreFraction.coerceAtLeast(if (analysis.hasSufficientData) 0.04f else 0f))
-                                    .fillMaxHeight()
-                                    .clip(asymmetricChamferShape(4.dp))
-                                    .background(barColor)
-                            )
+                        // 3D Machined Brushed-Steel executive health gauge bar
+                        val barColor = when (healthTone) {
+                            FinancialTone.POSITIVE -> colors.incomeGreen
+                            FinancialTone.WARNING -> colors.warningAmber
+                            FinancialTone.NEGATIVE -> colors.expenseRed
+                            else -> colors.telemetryCyan
                         }
+                        MetallicGaugeBar3D(
+                            progress = if (visible && analysis.hasSufficientData) {
+                                (analysis.score / 100f).coerceAtLeast(0.04f)
+                            } else {
+                                0f
+                            },
+                            barColor = barColor,
+                            height = 13.dp,
+                            shimmerTriggerKey = if (visible && analysis.hasSufficientData) {
+                                analysis.score to activeMonthKey
+                            } else {
+                                null
+                            }
+                        )
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -398,7 +409,7 @@ fun FinancialHealthHomeScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     // 3. Actionable Analytical Insights inside a recessed baixo-relevo cavity
                     DebossedWellBox(
@@ -620,11 +631,10 @@ private fun DiagnosticPillarBox(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(5.dp))
-        EngravedText(
+        AnimatedEngravedValue(
             text = pillar.metricValue,
             style = NumericCompactStyle,
             tone = tone,
-            glowEnabled = true,
             textAlign = TextAlign.End,
             autoSize = true,
             modifier = Modifier.fillMaxWidth()

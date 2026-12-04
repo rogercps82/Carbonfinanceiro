@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +63,8 @@ import com.example.domain.model.TopExpensesReport
 import com.example.domain.model.TrendDirection
 import com.example.domain.model.VehicleReconciliationReport
 import com.example.domain.model.YearComparisonReport
+import com.example.ui.components.AnimatedEngravedValue
+import com.example.ui.components.AnimatedTrendArrow
 import com.example.ui.components.BalanceEvolutionLineChart3D
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
@@ -79,6 +80,7 @@ import com.example.ui.components.MetallicFilterChip
 import com.example.ui.components.MetallicSteelCard
 import com.example.ui.components.ProjectedCashFlowChart3D
 import com.example.ui.components.SteelAccent
+import com.example.ui.components.TrendArrowDirection
 import com.example.ui.components.asymmetricChamferShape
 import com.example.ui.components.statusLabelPt
 import com.example.ui.theme.LocalVexFinColors
@@ -280,6 +282,7 @@ fun EvolutionComparisonSection(
                 value = evolution.momIncomeDeltaPercent?.let { String.format("%+.1f%%", it) } ?: "—",
                 sub = "Tendência: ${evolution.incomeTrend.labelPt}",
                 tone = deltaTone(evolution.momIncomeDeltaPercent, positiveIsGood = true),
+                trendDirection = deltaArrowDirection(evolution.momIncomeDeltaPercent),
                 modifier = Modifier.weight(1f)
             )
             CompactMetricWell(
@@ -287,6 +290,7 @@ fun EvolutionComparisonSection(
                 value = evolution.momExpenseDeltaPercent?.let { String.format("%+.1f%%", it) } ?: "—",
                 sub = "Tendência: ${evolution.expenseTrend.labelPt}",
                 tone = deltaTone(evolution.momExpenseDeltaPercent, positiveIsGood = false),
+                trendDirection = deltaArrowDirection(evolution.momExpenseDeltaPercent),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -418,6 +422,7 @@ fun BalanceEvolutionSection(balance: BalanceEvolutionReport) {
                 value = CurrencyFormatter.formatCents(balance.closingBalanceCents),
                 sub = balance.balanceVariationPercent?.let { String.format("Var: %+.1f%%", it) } ?: "Fechamento",
                 tone = if (balance.closingBalanceCents >= 0L) FinancialTone.POSITIVE else FinancialTone.NEGATIVE,
+                trendDirection = deltaArrowDirection(balance.balanceVariationPercent),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -724,11 +729,9 @@ fun RecurringExpensesSection(
                 report.recurringTransactions.forEach { tx ->
                     val amount = if (regime == ReportRegime.EFFECTIVE) tx.effectiveAmountCents else tx.plannedAmountCents
                     DebossedWellBox(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(asymmetricChamferShape(9.dp))
-                            .clickable { onTransactionClick(tx) },
+                        modifier = Modifier.fillMaxWidth(),
                         cornerRadius = 11.dp,
+                        onClick = { onTransactionClick(tx) },
                         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
                     ) {
                         JustifiedKeyValueRow(
@@ -827,11 +830,10 @@ fun TopExpensesSection(
                     DebossedWellBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(asymmetricChamferShape(10.dp))
-                            .clickable { onInspectItem(item) }
                             .testTag("top_expense_row_$idx"),
                         cornerRadius = 12.dp,
                         accent = if (item.isAtypical) SteelAccent.AMBER else SteelAccent.NONE,
+                        onClick = { onInspectItem(item) },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -939,15 +941,45 @@ fun HistoricalIndicatorsSection(report: HistoricalIndicatorsReport) {
             cornerRadius = 12.dp,
             contentPadding = PaddingValues(11.dp)
         ) {
-            JustifiedKeyValueRow(label = "Tendência Poupança", value = report.savingsTrend.labelPt, valueTone = trendTone(report.savingsTrend, true))
+            val savTone = trendTone(report.savingsTrend, true)
+            val comTone = trendTone(report.commitmentTrend, false)
+            val incTone = trendTone(report.incomeTrend, true)
+            val expTone = trendTone(report.expenseTrend, false)
+            val recTone = trendTone(report.recurringTrend, false)
+            JustifiedKeyValueRow(
+                label = "Tendência Poupança",
+                value = report.savingsTrend.labelPt,
+                valueTone = savTone,
+                leadingValueContent = trendArrowFor(report.savingsTrend)?.let { dir -> { AnimatedTrendArrow(dir, savTone) } }
+            )
             Spacer(modifier = Modifier.height(3.dp))
-            JustifiedKeyValueRow(label = "Tendência Comprometimento", value = report.commitmentTrend.labelPt, valueTone = trendTone(report.commitmentTrend, false))
+            JustifiedKeyValueRow(
+                label = "Tendência Comprometimento",
+                value = report.commitmentTrend.labelPt,
+                valueTone = comTone,
+                leadingValueContent = trendArrowFor(report.commitmentTrend)?.let { dir -> { AnimatedTrendArrow(dir, comTone) } }
+            )
             Spacer(modifier = Modifier.height(3.dp))
-            JustifiedKeyValueRow(label = "Tendência Receitas", value = report.incomeTrend.labelPt, valueTone = trendTone(report.incomeTrend, true))
+            JustifiedKeyValueRow(
+                label = "Tendência Receitas",
+                value = report.incomeTrend.labelPt,
+                valueTone = incTone,
+                leadingValueContent = trendArrowFor(report.incomeTrend)?.let { dir -> { AnimatedTrendArrow(dir, incTone) } }
+            )
             Spacer(modifier = Modifier.height(3.dp))
-            JustifiedKeyValueRow(label = "Tendência Despesas", value = report.expenseTrend.labelPt, valueTone = trendTone(report.expenseTrend, false))
+            JustifiedKeyValueRow(
+                label = "Tendência Despesas",
+                value = report.expenseTrend.labelPt,
+                valueTone = expTone,
+                leadingValueContent = trendArrowFor(report.expenseTrend)?.let { dir -> { AnimatedTrendArrow(dir, expTone) } }
+            )
             Spacer(modifier = Modifier.height(3.dp))
-            JustifiedKeyValueRow(label = "Tendência Recorrentes %", value = report.recurringTrend.labelPt, valueTone = trendTone(report.recurringTrend, false))
+            JustifiedKeyValueRow(
+                label = "Tendência Recorrentes %",
+                value = report.recurringTrend.labelPt,
+                valueTone = recTone,
+                leadingValueContent = trendArrowFor(report.recurringTrend)?.let { dir -> { AnimatedTrendArrow(dir, recTone) } }
+            )
         }
     }
 }
@@ -958,7 +990,8 @@ private fun CompactMetricWell(
     value: String,
     sub: String,
     tone: FinancialTone,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trendDirection: TrendArrowDirection? = null
 ) {
     val colors = LocalVexFinColors.current
     DebossedWellBox(
@@ -974,15 +1007,24 @@ private fun CompactMetricWell(
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(modifier = Modifier.height(4.dp))
-        EngravedText(
-            text = value,
-            style = NumericCompactStyle,
-            tone = tone,
-            glowEnabled = tone != FinancialTone.NEUTRAL,
-            textAlign = TextAlign.End,
-            autoSize = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (trendDirection != null) {
+                AnimatedTrendArrow(direction = trendDirection, tone = tone, iconSize = 15.dp)
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            AnimatedEngravedValue(
+                text = value,
+                style = NumericCompactStyle,
+                tone = tone,
+                textAlign = TextAlign.End,
+                autoSize = true,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
         Spacer(modifier = Modifier.height(2.dp))
         EngravedLabel(
             text = sub,
@@ -993,6 +1035,22 @@ private fun CompactMetricWell(
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+private fun deltaArrowDirection(delta: Float?): TrendArrowDirection? {
+    if (delta == null) return null
+    return when {
+        delta > 0.5f -> TrendArrowDirection.UP
+        delta < -0.5f -> TrendArrowDirection.DOWN
+        else -> TrendArrowDirection.FLAT
+    }
+}
+
+private fun trendArrowFor(trend: TrendDirection): TrendArrowDirection? = when (trend) {
+    TrendDirection.UP -> TrendArrowDirection.UP
+    TrendDirection.DOWN -> TrendArrowDirection.DOWN
+    TrendDirection.STABLE -> TrendArrowDirection.FLAT
+    TrendDirection.INSUFFICIENT_DATA -> null
 }
 
 private fun deltaTone(delta: Float?, positiveIsGood: Boolean): FinancialTone {
@@ -1528,8 +1586,6 @@ fun AnnualConsolidatedSection(
                 DebossedWellBox(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(asymmetricChamferShape(9.dp))
-                        .clickable { onSelectMonth(row.year, row.monthOneBased) }
                         .testTag("annual_month_row_${row.monthKey}"),
                     cornerRadius = 11.dp,
                     accent = when {
@@ -1538,6 +1594,7 @@ fun AnnualConsolidatedSection(
                         rowNet >= 0L -> SteelAccent.EMERALD
                         else -> SteelAccent.CRIMSON
                     },
+                    onClick = { onSelectMonth(row.year, row.monthOneBased) },
                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
                 ) {
                     Row(
@@ -1550,7 +1607,7 @@ fun AnnualConsolidatedSection(
                             style = MaterialTheme.typography.labelMedium,
                             tone = if (rowHasActivity) FinancialTone.TELEMETRY else FinancialTone.NEUTRAL
                         )
-                        EngravedText(
+                        AnimatedEngravedValue(
                             text = CurrencyFormatter.formatCents(rowNet, showPositiveSign = true),
                             style = NumericCompactStyle,
                             tone = when {
@@ -1944,12 +2001,22 @@ private fun YearCompareMetricRow(
             labelColor = colors.textMuted,
             valueTone = FinancialTone.NEUTRAL
         )
+        val arrowDir = deltaArrowDirection(diffPercent) ?: when {
+            diffCents > 0L -> TrendArrowDirection.UP
+            diffCents < 0L -> TrendArrowDirection.DOWN
+            else -> TrendArrowDirection.FLAT
+        }
         JustifiedKeyValueRow(
             label = "Diferença",
             value = "${CurrencyFormatter.formatCents(diffCents, showPositiveSign = true)} • $pctLabel",
             labelStyle = MaterialTheme.typography.labelSmall,
             valueStyle = MaterialTheme.typography.labelSmall,
-            valueTone = tone
+            valueTone = tone,
+            leadingValueContent = if (diffPercent != null || diffCents != 0L) {
+                { AnimatedTrendArrow(direction = arrowDir, tone = tone, iconSize = 14.dp) }
+            } else {
+                null
+            }
         )
     }
 }

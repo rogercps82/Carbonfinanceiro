@@ -5,9 +5,14 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.Shader
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -53,8 +61,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -588,13 +599,16 @@ internal fun DrawScope.drawCenteredChamferExtrusionAndShadow(
 fun BrushedSteelCard3D(
     modifier: Modifier = Modifier,
     chamferSize: Dp = 10.dp,
+    accent: SteelAccent = SteelAccent.NONE,
     elevated: Boolean = true,
     showScrews: Boolean = true,
+    specularTriggerKey: Any? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val brushedShader = rememberDarkBrushedSteelShader()
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val activePressed = isPressed && onClick != null
@@ -608,7 +622,7 @@ fun BrushedSteelCard3D(
             elevated -> 3.6.dp
             else -> 2.0.dp
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "card3d_skirt_y"
     )
     val skirtXDp by animateDpAsState(
@@ -617,14 +631,35 @@ fun BrushedSteelCard3D(
             elevated -> 2.2.dp
             else -> 1.2.dp
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "card3d_skirt_x"
     )
     val pressDropDp by animateDpAsState(
         targetValue = if (activePressed) 1.5.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "card3d_press_y"
     )
+    val pressFraction by animateFloatAsState(
+        targetValue = if (activePressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "card3d_press_frac"
+    )
+
+    var lastTriggerKey by remember { mutableStateOf(specularTriggerKey) }
+    val sheenSweep = remember { Animatable(0f) }
+    LaunchedEffect(specularTriggerKey) {
+        if (specularTriggerKey != null && lastTriggerKey != null && specularTriggerKey != lastTriggerKey) {
+            lastTriggerKey = specularTriggerKey
+            sheenSweep.snapTo(0f)
+            sheenSweep.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
+            )
+            sheenSweep.snapTo(0f)
+        } else if (lastTriggerKey == null && specularTriggerKey != null) {
+            lastTriggerKey = specularTriggerKey
+        }
+    }
 
     // Reserve clean room on right + bottom so the physical 3D steel edge & extended drop shadow
     // cast visibly onto the brushed graphite steel backdrop without ever getting clipped
@@ -648,8 +683,11 @@ fun BrushedSteelCard3D(
                 )
             }
             .graphicsLayer {
-                translationX = if (activePressed) 0.8.dp.toPx() else 0f
+                translationX = 0.8.dp.toPx() * pressFraction
                 translationY = pressDropDp.toPx()
+                val scale = 1f - 0.008f * pressFraction
+                scaleX = scale
+                scaleY = scale
             }
             .clip(shape)
             .then(
@@ -657,7 +695,10 @@ fun BrushedSteelCard3D(
                     Modifier.clickable(
                         interactionSource = interactionSource,
                         indication = ripple(color = Color(0x45DCE6F5)),
-                        onClick = onClick
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClick()
+                        }
                     )
                 } else {
                     Modifier
@@ -697,6 +738,77 @@ fun BrushedSteelCard3D(
                         end = Offset(size.width, size.height)
                     )
                 )
+
+                // Optional anodized chamfered alert/status seal (crisp machined inlay, zero neon/halo)
+                when (accent) {
+                    SteelAccent.CRIMSON -> {
+                        clipPath(outerPath) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color(0x26A82234), Color.Transparent),
+                                    startY = 0f,
+                                    endY = 24.dp.toPx().coerceAtMost(size.height * 0.35f)
+                                )
+                            )
+                        }
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.2.dp.toPx()),
+                            color = Color(0xFFD14A59).copy(alpha = 0.85f),
+                            style = Stroke(width = 1.65.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.AMBER -> {
+                        clipPath(outerPath) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color(0x1CA86D14), Color.Transparent),
+                                    startY = 0f,
+                                    endY = 22.dp.toPx().coerceAtMost(size.height * 0.32f)
+                                )
+                            )
+                        }
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.2.dp.toPx()),
+                            color = Color(0xFFD69A32).copy(alpha = 0.78f),
+                            style = Stroke(width = 1.45.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.EMERALD -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.2.dp.toPx()),
+                            color = Color(0xFF2FA86E).copy(alpha = 0.36f),
+                            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.CYAN -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.2.dp.toPx()),
+                            color = Color(0xFF42A8CC).copy(alpha = 0.34f),
+                            style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.NONE -> Unit
+                }
+
+                // Discreet single-sweep metallic specular reflection upon competence/period shift
+                val sweep = sheenSweep.value
+                if (sweep > 0.01f && sweep < 0.99f) {
+                    val bandHalf = (size.width * 0.16f).coerceIn(22.dp.toPx(), 64.dp.toPx())
+                    val centerX = (size.width + bandHalf * 2.5f) * sweep - bandHalf * 1.25f
+                    clipPath(outerPath) {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0x1EEEF5FF),
+                                    Color.Transparent
+                                ),
+                                start = Offset(centerX - bandHalf, 0f),
+                                end = Offset(centerX + bandHalf, size.height * 0.45f)
+                            )
+                        )
+                    }
+                }
 
                 // LAYER 4: Crisp top-left specular catch-light along left + top chamfered edges
                 drawPath(
@@ -772,17 +884,54 @@ fun BrushedSteelCard3D(
 fun RecessedWell3D(
     modifier: Modifier = Modifier,
     chamferSize: Dp = 7.dp,
+    accent: SteelAccent = SteelAccent.NONE,
+    onClick: (() -> Unit)? = null,
+    clickableEnabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val brushedShader = rememberDarkBrushedSteelShader()
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val activePressed = isPressed && onClick != null && clickableEnabled
+    val pressFraction by animateFloatAsState(
+        targetValue = if (activePressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        label = "well3d_press"
+    )
     val clampedChamfer = chamferSize.coerceIn(5.dp, 10.dp)
     val shape = symmetricalChamferShape(clampedChamfer)
 
     Box(
         propagateMinConstraints = true,
         modifier = modifier
+            .then(if (onClick != null) Modifier.defaultMinSize(minHeight = 48.dp) else Modifier)
+            .graphicsLayer {
+                if (pressFraction > 0.001f) {
+                    translationX = 0.8.dp.toPx() * pressFraction
+                    translationY = 1.6.dp.toPx() * pressFraction
+                    val scale = 1f - 0.008f * pressFraction
+                    scaleX = scale
+                    scaleY = scale
+                }
+            }
             .clip(shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        enabled = clickableEnabled,
+                        interactionSource = interactionSource,
+                        indication = ripple(color = Color(0x3CDCE6F5)),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClick()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .drawWithContent {
                 val cPx = clampedChamfer.toPx()
                 val outerPath = buildSymmetricalChamferPath(size.width, size.height, cPx)
@@ -805,6 +954,31 @@ fun RecessedWell3D(
                 // Subtle fine grain on deep recessed floor so it remains genuinely metallic
                 drawPath(path = outerPath, brush = brushedShader, alpha = 0.22f)
 
+                // Optional anodized cavity tint for negative/alert seals (preserving deep contrast)
+                when (accent) {
+                    SteelAccent.CRIMSON -> {
+                        drawPath(
+                            path = outerPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0x21A82234), Color.Transparent),
+                                startY = 0f,
+                                endY = 20.dp.toPx().coerceAtMost(size.height * 0.45f)
+                            )
+                        )
+                    }
+                    SteelAccent.AMBER -> {
+                        drawPath(
+                            path = outerPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0x18A66E12), Color.Transparent),
+                                startY = 0f,
+                                endY = 18.dp.toPx().coerceAtMost(size.height * 0.42f)
+                            )
+                        )
+                    }
+                    else -> Unit
+                }
+
                 // LAYER 2: Deep overhanging top cast shadow aligned with top-left studio key light
                 drawPath(
                     path = outerPath,
@@ -817,6 +991,13 @@ fun RecessedWell3D(
                         endY = 16.dp.toPx().coerceAtMost(size.height * 0.60f)
                     )
                 )
+
+                if (pressFraction > 0.01f) {
+                    drawPath(
+                        path = outerPath,
+                        color = Color(0xFF000000).copy(alpha = 0.16f * pressFraction)
+                    )
+                }
 
                 // LAYER 3: Directional inner wall cast shadows (deeper on left under top-left light, subtle ambient on right)
                 val leftShadowW = 12.dp.toPx().coerceAtMost(size.width * 0.22f)
@@ -887,6 +1068,39 @@ fun RecessedWell3D(
                     style = Stroke(width = 1.05.dp.toPx(), join = StrokeJoin.Miter)
                 )
 
+                // Upper anodized chamfer inlay seal for CRIMSON / AMBER / subtle EMERALD / CYAN
+                when (accent) {
+                    SteelAccent.CRIMSON -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.05.dp.toPx()),
+                            color = Color(0xFFD14A59).copy(alpha = 0.82f),
+                            style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.AMBER -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.05.dp.toPx()),
+                            color = Color(0xFFD69A32).copy(alpha = 0.74f),
+                            style = Stroke(width = 1.25.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.EMERALD -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.05.dp.toPx()),
+                            color = Color(0xFF2FA86E).copy(alpha = 0.30f),
+                            style = Stroke(width = 0.8.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.CYAN -> {
+                        drawPath(
+                            path = buildTopEdgeHighlightPath(size.width, cPx, insetPx = 1.05.dp.toPx()),
+                            color = Color(0xFF42A8CC).copy(alpha = 0.28f),
+                            style = Stroke(width = 0.8.dp.toPx(), join = StrokeJoin.Miter)
+                        )
+                    }
+                    SteelAccent.NONE -> Unit
+                }
+
                 // LAYER 8: Recessed content
                 drawContent()
             }
@@ -937,6 +1151,7 @@ fun BrushedSteelButton3D(
     enabled: Boolean = true
 ) {
     val brushedShader = rememberDarkBrushedSteelShader()
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val activePressed = isPressed && enabled
@@ -1027,7 +1242,7 @@ fun BrushedSteelButton3D(
             activePressed -> 0.5.dp
             else -> 3.8.dp
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "btn3d_skirt_y"
     )
     val skirtXDp by animateDpAsState(
@@ -1036,17 +1251,17 @@ fun BrushedSteelButton3D(
             activePressed -> 0.3.dp
             else -> 2.0.dp
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "btn3d_skirt_x"
     )
     val pressTranslateY by animateDpAsState(
         targetValue = if (activePressed) 3.0.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "btn3d_press_y"
     )
     val pressTranslateX by animateDpAsState(
         targetValue = if (activePressed) 1.5.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "btn3d_press_x"
     )
 
@@ -1092,7 +1307,10 @@ fun BrushedSteelButton3D(
                     enabled = enabled,
                     interactionSource = interactionSource,
                     indication = ripple(color = palette.rippleColor),
-                    onClick = onClick
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
                 )
                 .drawWithContent {
                     val cPx = chamfer.toPx()
@@ -1262,6 +1480,7 @@ fun BrushedSteelChip3D(
 ) {
     val colors = LocalVexFinColors.current
     val brushedShader = rememberDarkBrushedSteelShader()
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -1269,7 +1488,18 @@ fun BrushedSteelChip3D(
     val shape = symmetricalChamferShape(chamfer)
     val sunken = selected || isPressed
 
-    val labelColor = when {
+    val sinkFraction by animateFloatAsState(
+        targetValue = if (sunken) 1f else 0f,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "chip3d_sink"
+    )
+    val accentBarProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(durationMillis = 440, easing = FastOutSlowInEasing),
+        label = "chip3d_accent_bar"
+    )
+
+    val targetLabelColor = when {
         selected -> when (accentColor) {
             colors.expenseRed -> colors.expenseRedBright
             colors.warningAmber -> colors.warningAmber
@@ -1279,6 +1509,11 @@ fun BrushedSteelChip3D(
         }
         else -> colors.textSecondary
     }
+    val labelColor by animateColorAsState(
+        targetValue = targetLabelColor,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "chip3d_label_color"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
@@ -1287,31 +1522,38 @@ fun BrushedSteelChip3D(
             .padding(end = 3.5.dp, bottom = 4.5.dp)
             .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
             .drawBehind {
-                if (!sunken) {
+                val liftFactor = (1f - sinkFraction).coerceIn(0f, 1f)
+                if (liftFactor > 0.02f) {
                     drawCenteredChamferExtrusionAndShadow(
                         width = size.width,
                         height = size.height,
                         chamferPx = chamfer.toPx(),
-                        skirtOffsetXPx = 1.3.dp.toPx(),
-                        skirtHeightPx = 2.4.dp.toPx(),
+                        skirtOffsetXPx = 1.3.dp.toPx() * liftFactor,
+                        skirtHeightPx = 2.4.dp.toPx() * liftFactor,
                         skirtColorLeftRight = Color(0xFF0E1219),
                         skirtColorCenter = Color(0xFF171D28),
-                        shadowOffsetXPx = 2.0.dp.toPx(),
-                        shadowDepthPx = 2.9.dp.toPx(),
-                        ambientAlpha = 0.44f,
-                        contactAlpha = 0.12f
+                        shadowOffsetXPx = 2.0.dp.toPx() * liftFactor,
+                        shadowDepthPx = 2.9.dp.toPx() * liftFactor,
+                        ambientAlpha = 0.44f * liftFactor,
+                        contactAlpha = 0.12f * liftFactor
                     )
                 }
             }
             .graphicsLayer {
-                translationX = if (sunken) 1.dp.toPx() else 0f
-                translationY = if (sunken) 2.dp.toPx() else 0f
+                translationX = 1.0.dp.toPx() * sinkFraction
+                translationY = 2.0.dp.toPx() * sinkFraction
+                val scale = 1f - 0.012f * sinkFraction
+                scaleX = scale
+                scaleY = scale
             }
             .clip(shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = accentColor.copy(alpha = 0.30f)),
-                onClick = onClick
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
             )
             .drawWithContent {
                 val cPx = chamfer.toPx()
@@ -1319,35 +1561,42 @@ fun BrushedSteelChip3D(
                 val strokeHalf = 0.5.dp.toPx()
                 val rimPath = buildSymmetricalChamferPath(size.width, size.height, cPx, insetPx = strokeHalf)
 
+                // Raised face -> smoothly transitions to recessed dark cavity
                 drawPath(
                     path = outerPath,
-                    brush = if (sunken) {
-                        Brush.linearGradient(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF3E485B), Color(0xFF2A3240), Color(0xFF1E242F)),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    alpha = (1f - sinkFraction).coerceIn(0f, 1f)
+                )
+                if (sinkFraction > 0.01f) {
+                    drawPath(
+                        path = outerPath,
+                        brush = Brush.linearGradient(
                             colors = listOf(Color(0xFF0B0E15), Color(0xFF131823)),
                             start = Offset(0f, 0f),
                             end = Offset(size.width, size.height)
-                        )
-                    } else {
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF3E485B), Color(0xFF2A3240), Color(0xFF1E242F)),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height)
-                        )
-                    }
-                )
+                        ),
+                        alpha = sinkFraction
+                    )
+                }
 
                 drawPath(path = outerPath, brush = brushedShader, alpha = 0.46f)
 
-                if (sunken) {
+                if (sinkFraction > 0.05f) {
                     drawPath(
                         path = outerPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(Color(0x9904060A), Color.Transparent),
                             startY = 0f,
                             endY = 9.dp.toPx()
-                        )
+                        ),
+                        alpha = sinkFraction
                     )
-                } else {
+                }
+                if (sinkFraction < 0.95f) {
                     drawPath(
                         path = buildTopLeftHighlightPath(size.width, size.height, cPx, insetPx = 0.9.dp.toPx()),
                         brush = Brush.linearGradient(
@@ -1355,42 +1604,53 @@ fun BrushedSteelChip3D(
                             start = Offset(0f, 0f),
                             end = Offset(size.width, size.height)
                         ),
+                        alpha = 1f - sinkFraction,
                         style = Stroke(width = 1.05.dp.toPx(), join = StrokeJoin.Miter)
                     )
                 }
 
-                if (selected) {
-                    drawPath(path = outerPath, color = accentColor.copy(alpha = 0.12f))
+                if (accentBarProgress > 0.02f) {
+                    drawPath(path = outerPath, color = accentColor.copy(alpha = 0.12f * accentBarProgress))
+                    val totalSpan = (size.width - (cPx + 2.dp.toPx()) * 2f).coerceAtLeast(4f)
+                    val halfSpan = (totalSpan * 0.5f) * accentBarProgress
+                    val midX = size.width * 0.5f
                     drawLine(
-                        color = accentColor.copy(alpha = 0.92f),
-                        start = Offset(cPx + 2.dp.toPx(), size.height - 2.dp.toPx()),
-                        end = Offset(size.width - cPx - 2.dp.toPx(), size.height - 2.dp.toPx()),
+                        color = accentColor.copy(alpha = 0.92f * accentBarProgress),
+                        start = Offset(midX - halfSpan, size.height - 2.dp.toPx()),
+                        end = Offset(midX + halfSpan, size.height - 2.dp.toPx()),
                         strokeWidth = 2.dp.toPx()
                     )
                 }
 
                 // Sleek 1.dp symmetrical perimeter rim (top-left lit -> bottom-right shaded)
-                drawPath(
-                    path = rimPath,
-                    brush = if (sunken) {
-                        Brush.linearGradient(
-                            0.00f to Color(0xE005070B),
-                            0.55f to Color(0xFF222936),
-                            1.00f to Color(0xFF5D6C84),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height)
-                        )
-                    } else {
-                        Brush.linearGradient(
+                if (sinkFraction < 0.99f) {
+                    drawPath(
+                        path = rimPath,
+                        brush = Brush.linearGradient(
                             0.00f to Color(0xFF7D8DA6),
                             0.45f to Color(0xFF3B4557),
                             1.00f to Color(0xFF151A23),
                             start = Offset(0f, 0f),
                             end = Offset(size.width, size.height)
-                        )
-                    },
-                    style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Miter)
-                )
+                        ),
+                        alpha = 1f - sinkFraction,
+                        style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Miter)
+                    )
+                }
+                if (sinkFraction > 0.01f) {
+                    drawPath(
+                        path = rimPath,
+                        brush = Brush.linearGradient(
+                            0.00f to Color(0xE005070B),
+                            0.55f to Color(0xFF222936),
+                            1.00f to Color(0xFF5D6C84),
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height)
+                        ),
+                        alpha = sinkFraction,
+                        style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Miter)
+                    )
+                }
 
                 drawContent()
             }
@@ -1405,6 +1665,178 @@ fun BrushedSteelChip3D(
             autoSize = true,
             minAutoSizeSp = 10.sp
         )
+    }
+}
+
+/**
+ * 3D Machined Brushed-Steel Gauge Bar inside a Recessed Milled Channel Track (zero neon).
+ * Used for Financial Health Score & Credit Card Limit Utilization with smooth perceptible fill
+ * and an optional one-shot subtle metallic specular glint sweep.
+ */
+@Composable
+fun BrushedSteelGaugeBar3D(
+    progress: Float,
+    barColor: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 12.dp,
+    shimmerTriggerKey: Any? = null
+) {
+    val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
+    val clampedTarget = if (hasEnteredViewport) progress.coerceIn(0f, 1f) else 0f
+    val animatedFill by animateFloatAsState(
+        targetValue = clampedTarget,
+        animationSpec = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+        label = "gauge3d_fill"
+    )
+    val animatedTint by animateColorAsState(
+        targetValue = barColor,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "gauge3d_tint"
+    )
+    val sheenSweep = remember { Animatable(0f) }
+
+    LaunchedEffect(hasEnteredViewport, shimmerTriggerKey) {
+        if (hasEnteredViewport && shimmerTriggerKey != null) {
+            sheenSweep.snapTo(0f)
+            sheenSweep.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing)
+            )
+            sheenSweep.snapTo(0f)
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .then(viewportModifier)
+            .fillMaxWidth()
+            .height(height)
+    ) {
+        val trackCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+
+        // 1. Recessed milled channel floor
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF0A0D14), Color(0xFF161C28)),
+                startY = 0f,
+                endY = size.height
+            ),
+            size = size,
+            cornerRadius = trackCorner
+        )
+        // Inner milled top cast shadow & bottom metallic catch-light
+        drawLine(
+            color = Color(0xAA020306),
+            start = Offset(2.dp.toPx(), 0.7.dp.toPx()),
+            end = Offset(size.width - 2.dp.toPx(), 0.7.dp.toPx()),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawLine(
+            color = Color(0x2E8FA2C2),
+            start = Offset(2.dp.toPx(), size.height - 0.5.dp.toPx()),
+            end = Offset(size.width - 2.dp.toPx(), size.height - 0.5.dp.toPx()),
+            strokeWidth = 0.75.dp.toPx()
+        )
+
+        // Subtle machined scale ticks (25% / 50% / 75%)
+        for (tick in 1..3) {
+            val tx = size.width * (tick / 4f)
+            drawLine(
+                color = Color(0x2A8894A8),
+                start = Offset(tx, 1.5.dp.toPx()),
+                end = Offset(tx, size.height - 1.5.dp.toPx()),
+                strokeWidth = 0.75.dp.toPx()
+            )
+        }
+
+        if (animatedFill > 0.005f) {
+            val barW = (size.width * animatedFill).coerceAtLeast(8.dp.toPx())
+            val insetY = 1.3.dp.toPx()
+            val barH = (size.height - insetY * 2f).coerceAtLeast(3f)
+            val bevelH = (barH * 0.30f).coerceAtLeast(1.6.dp.toPx())
+            val barCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            val topTint = Color(
+                red = (animatedTint.red + (1f - animatedTint.red) * 0.28f).coerceIn(0f, 1f),
+                green = (animatedTint.green + (1f - animatedTint.green) * 0.28f).coerceIn(0f, 1f),
+                blue = (animatedTint.blue + (1f - animatedTint.blue) * 0.28f).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+            val deepTint = Color(
+                red = (animatedTint.red * 0.66f).coerceIn(0f, 1f),
+                green = (animatedTint.green * 0.66f).coerceIn(0f, 1f),
+                blue = (animatedTint.blue * 0.66f).coerceIn(0f, 1f),
+                alpha = 1f
+            )
+
+            // Grounded shadow beneath 3D brushed ingot
+            drawRoundRect(
+                color = Color(0x66020408),
+                topLeft = Offset(1.dp.toPx(), insetY + 1.3.dp.toPx()),
+                size = Size(barW, barH),
+                cornerRadius = barCorner
+            )
+
+            // Raised brushed-metal bar body
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(topTint, animatedTint, deepTint),
+                    startY = insetY,
+                    endY = insetY + barH
+                ),
+                topLeft = Offset(0f, insetY),
+                size = Size(barW, barH),
+                cornerRadius = barCorner
+            )
+
+            // Upper machined chamfer highlight edge
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0x52FFFFFF), Color.Transparent),
+                    startY = insetY,
+                    endY = insetY + bevelH
+                ),
+                topLeft = Offset(0f, insetY),
+                size = Size(barW, bevelH),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+
+            // Subtle crisp metallic reflection sweep (non-neon) when triggered
+            val sweep = sheenSweep.value
+            if (sweep > 0.01f && sweep < 0.99f && barW > 12f) {
+                val bandHalf = (barW * 0.24f).coerceIn(10.dp.toPx(), 34.dp.toPx())
+                val center = (barW + bandHalf * 2f) * sweep - bandHalf
+                val bandLeft = (center - bandHalf).coerceIn(0f, barW)
+                val bandRight = (center + bandHalf).coerceIn(0f, barW)
+                if (bandRight - bandLeft > 1.5f) {
+                    val barClipPath = Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = 0f,
+                                top = insetY,
+                                right = barW,
+                                bottom = insetY + barH,
+                                cornerRadius = barCorner
+                            )
+                        )
+                    }
+                    clipPath(barClipPath) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0x36F0F6FF),
+                                    Color.Transparent
+                                ),
+                                startX = bandLeft,
+                                endX = bandRight
+                            ),
+                            topLeft = Offset(bandLeft, insetY),
+                            size = Size(bandRight - bandLeft, barH)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

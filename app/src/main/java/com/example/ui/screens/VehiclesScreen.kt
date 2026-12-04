@@ -58,6 +58,7 @@ import com.example.domain.model.ReimbursementStatus
 import com.example.domain.model.TripMode
 import com.example.domain.model.VehicleCostType
 import com.example.ui.components.AnimatedEngravedCurrency
+import com.example.ui.components.AnimatedEngravedValue
 import com.example.ui.components.DebossedWellBox
 import com.example.ui.components.EngravedDivider
 import com.example.ui.components.EngravedLabel
@@ -140,7 +141,7 @@ fun VehiclesScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
                 .testTag("vehicles_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -158,7 +159,7 @@ fun VehiclesScreen(
                         )
                         EngravedText(
                             text = "Veículos & Custos",
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.headlineMedium,
                             autoSize = true
                         )
                     }
@@ -214,13 +215,12 @@ fun VehiclesScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            EngravedText(
+                            AnimatedEngravedValue(
                                 text = if (state.summary.vehicleCostPerKmCents > 0L) {
                                     "${CurrencyFormatter.formatCents(state.summary.vehicleCostPerKmCents)}/km"
                                 } else "—",
                                 style = NumericKpiStyle,
                                 tone = FinancialTone.TELEMETRY,
-                                glowEnabled = true,
                                 textAlign = TextAlign.End,
                                 autoSize = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -271,62 +271,58 @@ fun VehiclesScreen(
 
             // Registered vehicles strip
             if (state.vehicles.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        state.vehicles.forEach { v ->
-                            MetallicSteelCard(
-                                cornerRadius = 16.dp,
-                                contentPadding = PaddingValues(14.dp)
+                items(state.vehicles, key = { it.id }) { v ->
+                    MetallicSteelCard(
+                        cornerRadius = 16.dp,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DirectionsCar,
-                                            contentDescription = null,
-                                            tint = colors.steelHighlight,
-                                            modifier = Modifier.size(21.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
-                                            EngravedText(text = v.name, style = MaterialTheme.typography.titleMedium)
-                                            EngravedLabel(
-                                                text = "Placa ${v.plate.ifBlank { "—" }} • ${String.format("%.0f", v.odometerKm)} km",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textMuted,
-                                                autoSize = true
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    DebossedWellBox(
-                                        modifier = Modifier.widthIn(min = 112.dp, max = 148.dp),
-                                        cornerRadius = 10.dp,
-                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
-                                    ) {
-                                        EngravedLabel(
-                                            text = "TAXA TRABALHO",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            textAlign = TextAlign.End,
-                                            autoSize = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        EngravedText(
-                                            text = "${CurrencyFormatter.formatCents(v.reimbursementRatePerKmCents)}/km",
-                                            style = NumericCompactStyle,
-                                            tone = FinancialTone.POSITIVE,
-                                            textAlign = TextAlign.End,
-                                            autoSize = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = colors.steelHighlight,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    EngravedText(text = v.name, style = MaterialTheme.typography.titleMedium)
+                                    EngravedLabel(
+                                        text = "Placa ${v.plate.ifBlank { "—" }} • ${String.format("%.0f", v.odometerKm)} km",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        autoSize = true
+                                    )
                                 }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            DebossedWellBox(
+                                modifier = Modifier.widthIn(min = 112.dp, max = 148.dp),
+                                cornerRadius = 10.dp,
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                EngravedLabel(
+                                    text = "TAXA TRABALHO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = TextAlign.End,
+                                    autoSize = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                AnimatedEngravedValue(
+                                    text = "${CurrencyFormatter.formatCents(v.reimbursementRatePerKmCents)}/km",
+                                    style = NumericCompactStyle,
+                                    tone = FinancialTone.POSITIVE,
+                                    textAlign = TextAlign.End,
+                                    autoSize = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -710,10 +706,10 @@ private fun VehicleEventPlate(event: VehicleEventEntity) {
                             glowEnabled = true
                         )
                     } else {
-                        EngravedLabel(
+                        AnimatedEngravedValue(
                             text = "${String.format("%.1f", event.distanceKm)} km",
                             style = NumericCompactStyle,
-                            color = colors.telemetryCyan,
+                            tone = FinancialTone.TELEMETRY,
                             textAlign = TextAlign.End,
                             autoSize = true,
                             modifier = Modifier.fillMaxWidth()

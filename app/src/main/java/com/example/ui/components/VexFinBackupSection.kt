@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,10 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.domain.backup.AutoBackupCopyMetadata
 import com.example.domain.backup.DatabaseOccupancyCounts
@@ -239,6 +245,17 @@ fun VexFinBackupSection(
     }
 
     val controlsEnabled = !uiState.isBusy && uiState !is VexFinBackupUiState.AwaitingConfirmation
+    val successSheen = remember { Animatable(0f) }
+    LaunchedEffect(uiState) {
+        if (uiState is VexFinBackupUiState.Success) {
+            successSheen.snapTo(0f)
+            successSheen.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing)
+            )
+            successSheen.snapTo(0f)
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -247,7 +264,28 @@ fun VexFinBackupSection(
         MetallicSteelCard(
             accent = SteelAccent.EMERALD,
             contentPadding = PaddingValues(18.dp),
-            modifier = Modifier.testTag("vexfin_backup_restore_card")
+            modifier = Modifier
+                .testTag("vexfin_backup_restore_card")
+                .drawWithContent {
+                    drawContent()
+                    val sweep = successSheen.value
+                    if (sweep > 0.01f && sweep < 0.99f && size.width > 24f) {
+                        val bandW = (size.width * 0.28f).coerceIn(48f, 160f)
+                        val center = (size.width + bandW * 2f) * sweep - bandW
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color(0x28DCE8F8), Color.Transparent),
+                                startX = center - bandW,
+                                endX = center + bandW
+                            ),
+                            topLeft = Offset((center - bandW).coerceAtLeast(0f), 0f),
+                            size = Size(
+                                ((center + bandW).coerceAtMost(size.width) - (center - bandW).coerceAtLeast(0f)).coerceAtLeast(0f),
+                                size.height
+                            )
+                        )
+                    }
+                }
         ) {
         // Section Header
         Row(
@@ -638,64 +676,67 @@ fun VexFinBackupRestorePreviewDialog(
         mutableStateOf(false)
     }
 
-    Dialog(
-        onDismissRequest = { /* Intentionally blocked to prevent accidental dismissal */ },
-        properties = DialogProperties(
+    VexFinUnifiedDialogShell(
+        title = preview.sourceFileName,
+        subtitle = if (requiresOverwriteConfirmation) {
+            "CONFIRMAÇÃO DE SUBSTITUIÇÃO • BACKUP .VEXFIN"
+        } else {
+            "PRÉ-VISUALIZAÇÃO DO BACKUP • BANCO VAZIO"
+        },
+        icon = if (requiresOverwriteConfirmation) Icons.Default.Warning else Icons.Default.Restore,
+        subtitleColor = if (requiresOverwriteConfirmation) colors.expenseRedBright else colors.incomeGreen,
+        accent = if (requiresOverwriteConfirmation) SteelAccent.CRIMSON else SteelAccent.EMERALD,
+        onDismiss = onCancel,
+        closeTestTag = "vexfin_backup_dialog_close_btn",
+        closeContentDescription = "Cancelar restauração",
+        dialogProperties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = false
-        )
+        ),
+        maxBodyHeight = 540.dp,
+        modifier = Modifier.testTag("vexfin_backup_restore_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Cancelar",
+                icon = Icons.Default.Close,
+                tone = FinancialTone.NEUTRAL,
+                onClick = onCancel,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("vexfin_backup_cancel_restore_btn")
+            )
+            if (requiresOverwriteConfirmation) {
+                MetallicButton(
+                    text = "Substituir",
+                    icon = Icons.Default.Restore,
+                    tone = FinancialTone.NEGATIVE,
+                    enabled = explicitOverwriteChecked,
+                    onClick = { onConfirmRestore(true) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vexfin_backup_confirm_overwrite_btn")
+                )
+            } else {
+                MetallicButton(
+                    text = "Restaurar",
+                    icon = Icons.Default.Restore,
+                    tone = FinancialTone.POSITIVE,
+                    enabled = true,
+                    onClick = { onConfirmRestore(false) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vexfin_backup_direct_restore_btn")
+                )
+            }
+        }
     ) {
-        MetallicSteelCard(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 740.dp)
-                .testTag("vexfin_backup_restore_dialog"),
-            cornerRadius = 22.dp,
-            accent = if (requiresOverwriteConfirmation) SteelAccent.CRIMSON else SteelAccent.EMERALD,
-            contentPadding = PaddingValues(18.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        EngravedLabel(
-                            text = if (requiresOverwriteConfirmation) {
-                                "CONFIRMAÇÃO DE SUBSTITUIÇÃO • BACKUP .VEXFIN"
-                            } else {
-                                "PRÉ-VISUALIZAÇÃO DO BACKUP • BANCO VAZIO"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (requiresOverwriteConfirmation) colors.expenseRedBright else colors.incomeGreen
-                        )
-                        EngravedText(
-                            text = preview.sourceFileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1
-                        )
-                    }
-                    IconButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vexfin_backup_dialog_close_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancelar restauração",
-                            tint = colors.steelHighlight
-                        )
-                    }
-                }
 
                 // Metadata & Cryptographic Integrity Summary
                 DebossedWellBox(
@@ -899,48 +940,7 @@ fun VexFinBackupRestorePreviewDialog(
                         }
                     }
                 }
-
-                // Action Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MetallicButton(
-                        text = "Cancelar",
-                        icon = Icons.Default.Close,
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("vexfin_backup_cancel_restore_btn")
-                    )
-                    if (requiresOverwriteConfirmation) {
-                        MetallicButton(
-                            text = "Substituir",
-                            icon = Icons.Default.Restore,
-                            tone = FinancialTone.NEGATIVE,
-                            enabled = explicitOverwriteChecked,
-                            onClick = { onConfirmRestore(true) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vexfin_backup_confirm_overwrite_btn")
-                        )
-                    } else {
-                        MetallicButton(
-                            text = "Restaurar",
-                            icon = Icons.Default.Restore,
-                            tone = FinancialTone.POSITIVE,
-                            enabled = true,
-                            onClick = { onConfirmRestore(false) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vexfin_backup_direct_restore_btn")
-                        )
-                    }
-                }
             }
-        }
     }
 }
 
@@ -969,7 +969,7 @@ private fun BackupTableCountsWell(counts: VexFinBackupTableCounts) {
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                EngravedText(
+                AnimatedEngravedValue(
                     text = "${counts.totalRecords} total",
                     style = NumericCompactStyle,
                     tone = FinancialTone.POSITIVE

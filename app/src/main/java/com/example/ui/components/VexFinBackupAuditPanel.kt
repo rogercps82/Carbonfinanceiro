@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,8 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.domain.backup.AutoBackupCopyMetadata
 import com.example.domain.backup.AutoBackupStatus
 import com.example.domain.backup.BackupAuditOverallStatus
@@ -84,12 +81,11 @@ fun VexFinGlobalManualBackupPendingBanner(
     val colors = LocalVexFinColors.current
     MetallicSteelCard(
         accent = SteelAccent.AMBER,
+        onClick = onOpenBackupSection,
         cornerRadius = 12.dp,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
-            .clip(asymmetricChamferShape(12.dp))
-            .clickable(onClick = onOpenBackupSection)
             .testTag("vexfin_global_manual_backup_pending_banner")
     ) {
         Row(
@@ -123,7 +119,7 @@ fun VexFinGlobalManualBackupPendingBanner(
                         autoSize = true,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    EngravedText(
+                    AnimatedEngravedValue(
                         text = "Rev. #${controlState.currentRevision}",
                         style = NumericCompactStyle,
                         tone = FinancialTone.WARNING
@@ -278,7 +274,7 @@ fun VexFinBackupControlDashboard(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    EngravedText(
+                    AnimatedEngravedValue(
                         text = "Rev. #${controlState.currentRevision}",
                         style = NumericCompactStyle,
                         tone = FinancialTone.TELEMETRY
@@ -505,7 +501,7 @@ fun VexFinBackupControlDashboard(
                 controlState.lastAutoAuditReport?.let { autoReport ->
                     MetallicButton(
                         text = "Auditoria",
-                        icon = Icons.Default.FactCheck,
+                        icon = Icons.AutoMirrored.Filled.FactCheck,
                         tone = FinancialTone.NEUTRAL,
                         onClick = { inspectedAuditReport = autoReport },
                         modifier = Modifier
@@ -719,7 +715,7 @@ fun VexFinBackupControlDashboard(
                 Spacer(modifier = Modifier.height(10.dp))
                 MetallicButton(
                     text = "Ver Relatório da Auditoria Manual",
-                    icon = Icons.Default.FactCheck,
+                    icon = Icons.AutoMirrored.Filled.FactCheck,
                     tone = FinancialTone.NEUTRAL,
                     onClick = { inspectedAuditReport = manualReport },
                     modifier = Modifier
@@ -863,15 +859,9 @@ private fun VexFinBackupHistoryCard(
                     DebossedWellBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(asymmetricChamferShape(7.dp))
-                            .then(
-                                if (linkedReport != null) {
-                                    Modifier.clickable { onInspectAudit(linkedReport) }
-                                } else {
-                                    Modifier
-                                }
-                            )
                             .testTag("vexfin_history_entry_${entry.entryId}"),
+                        accent = if (entry.kind == BackupHistoryKind.AUDIT_FAILURE) SteelAccent.CRIMSON else SteelAccent.NONE,
+                        onClick = linkedReport?.let { report -> { onInspectAudit(report) } },
                         cornerRadius = 8.dp,
                         contentPadding = PaddingValues(10.dp)
                     ) {
@@ -986,62 +976,41 @@ fun VexFinBackupAuditReportDialog(
         BackupAuditOverallStatus.NOT_COMPLETED -> SteelAccent.CRIMSON
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    val copyKindText = when (report.backupType) {
+        BackupCopyKind.AUTO_INTERNAL -> "AUDITORIA • BACKUP AUTOMÁTICO INTERNO"
+        BackupCopyKind.MANUAL_VEXFIN -> "AUDITORIA • BACKUP MANUAL .VEXFIN"
+        BackupCopyKind.SAFETY_BACKUP -> "AUDITORIA • BACKUP DE SEGURANÇA"
+    }
+
+    VexFinUnifiedDialogShell(
+        title = "Veredito: ${auditStatusLabel(report.overallStatus).uppercase()}",
+        subtitle = copyKindText,
+        icon = Icons.AutoMirrored.Filled.FactCheck,
+        iconTint = verdictColor,
+        titleTone = auditStatusTone(report.overallStatus),
+        subtitleColor = verdictColor,
+        accent = verdictAccent,
+        onDismiss = onDismiss,
+        closeTestTag = "vexfin_audit_report_close_btn",
+        closeContentDescription = "Fechar relatório de auditoria",
+        maxBodyHeight = 560.dp,
+        modifier = Modifier.testTag("vexfin_audit_report_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Fechar Relatório",
+                icon = Icons.Default.Close,
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     ) {
-        MetallicSteelCard(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 760.dp)
-                .testTag("vexfin_audit_report_dialog"),
-            cornerRadius = 12.dp,
-            accent = verdictAccent,
-            contentPadding = PaddingValues(18.dp)
-        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val copyKindText = when (report.backupType) {
-                            BackupCopyKind.AUTO_INTERNAL -> "AUDITORIA • BACKUP AUTOMÁTICO INTERNO"
-                            BackupCopyKind.MANUAL_VEXFIN -> "AUDITORIA • BACKUP MANUAL .VEXFIN"
-                            BackupCopyKind.SAFETY_BACKUP -> "AUDITORIA • BACKUP DE SEGURANÇA"
-                        }
-                        EngravedLabel(
-                            text = copyKindText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = verdictColor,
-                            autoSize = true
-                        )
-                        EngravedText(
-                            text = "Veredito: ${auditStatusLabel(report.overallStatus).uppercase()}",
-                            style = MaterialTheme.typography.titleMedium,
-                            tone = auditStatusTone(report.overallStatus)
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vexfin_audit_report_close_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fechar relatório de auditoria",
-                            tint = colors.steelHighlight
-                        )
-                    }
-                }
 
                 // Summary & Cryptographic Metadata
                 DebossedWellBox(
@@ -1290,15 +1259,6 @@ fun VexFinBackupAuditReportDialog(
                         }
                     }
                 }
-
-                MetallicButton(
-                    text = "Fechar Relatório",
-                    icon = Icons.Default.Close,
-                    tone = FinancialTone.NEUTRAL,
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-        }
     }
 }

@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -125,7 +130,7 @@ fun TransactionsScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
                 .testTag("transactions_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -143,13 +148,13 @@ fun TransactionsScreen(
                         )
                         EngravedText(
                             text = "Lançamentos",
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.headlineMedium,
                             autoSize = true
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MetallicButton(
@@ -218,12 +223,13 @@ fun TransactionsScreen(
                 }
             }
 
-            // Status quick filter & 1:1 filtered totals summary card
+            // Status quick filter & compact twin-column 1:1 filtered totals bar
             item {
                 MetallicSteelCard(
-                    cornerRadius = 16.dp,
+                    cornerRadius = 14.dp,
                     accent = SteelAccent.NONE,
-                    contentPadding = PaddingValues(12.dp),
+                    specularTriggerKey = "${state.monthlySnapshot.periodKey}_${selectedTab}_${statusQuickFilter}",
+                    contentPadding = PaddingValues(10.dp),
                     modifier = Modifier.testTag("tx_period_summary_card")
                 ) {
                     Row(
@@ -243,60 +249,109 @@ fun TransactionsScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     DebossedWellBox(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 11.dp,
-                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+                        cornerRadius = 10.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                     ) {
                         JustifiedKeyValueRow(
-                            label = "Período (${state.periodFilter.type.labelPt})",
-                            value = "${CurrencyFormatter.formatDayMonth(periodRange.first)}–${CurrencyFormatter.formatShortDate(periodRange.second)} • ${filterResult.count} item(ns)",
+                            label = "${state.periodFilter.type.labelPt} (${CurrencyFormatter.formatDayMonth(periodRange.first)}–${CurrencyFormatter.formatShortDate(periodRange.second)})",
+                            value = "${filterResult.count} item(ns)",
+                            labelStyle = MaterialTheme.typography.labelSmall,
+                            valueStyle = MaterialTheme.typography.labelSmall,
                             valueTone = FinancialTone.TELEMETRY
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        when (selectedTab) {
-                            TxTab.INCOME -> {
-                                JustifiedKeyValueRow(
-                                    label = "Receitas efetivadas (filtradas)",
-                                    value = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.POSITIVE
-                                )
-                                JustifiedKeyValueRow(
-                                    label = "Receitas previstas (filtradas)",
-                                    value = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.NEUTRAL
-                                )
-                            }
-                            TxTab.EXPENSE -> {
-                                JustifiedKeyValueRow(
-                                    label = "Despesas efetivadas (filtradas)",
-                                    value = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.NEGATIVE
-                                )
-                                JustifiedKeyValueRow(
-                                    label = "Despesas previstas (filtradas)",
-                                    value = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.NEUTRAL
-                                )
-                            }
-                            else -> {
-                                JustifiedKeyValueRow(
-                                    label = "Entradas efetivas (lista)",
-                                    value = CurrencyFormatter.formatCents(filterResult.effectiveIncomeCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.POSITIVE
-                                )
-                                JustifiedKeyValueRow(
-                                    label = "Saídas efetivas (lista)",
-                                    value = CurrencyFormatter.formatCents(filterResult.effectiveExpenseCents),
-                                    valueStyle = NumericCompactStyle,
-                                    valueTone = FinancialTone.NEGATIVE
-                                )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when (selectedTab) {
+                                TxTab.INCOME -> {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        EngravedLabel(
+                                            text = "EFETIVADAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.POSITIVE,
+                                            autoSize = true
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                        EngravedLabel(
+                                            text = "PREVISTAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.NEUTRAL,
+                                            autoSize = true
+                                        )
+                                    }
+                                }
+                                TxTab.EXPENSE -> {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        EngravedLabel(
+                                            text = "EFETIVADAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.totalEffectiveCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.NEGATIVE,
+                                            autoSize = true
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                        EngravedLabel(
+                                            text = "PREVISTAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.totalPlannedCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.NEUTRAL,
+                                            autoSize = true
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        EngravedLabel(
+                                            text = "ENTRADAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.effectiveIncomeCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.POSITIVE,
+                                            autoSize = true
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                        EngravedLabel(
+                                            text = "SAÍDAS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        EngravedText(
+                                            text = CurrencyFormatter.formatCents(filterResult.effectiveExpenseCents),
+                                            style = NumericCompactStyle,
+                                            tone = FinancialTone.NEGATIVE,
+                                            autoSize = true
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -401,7 +456,13 @@ fun TransactionsScreen(
                     val accName = accountMap[tx.accountId]?.name ?: "Conta"
                     val periodKey = CurrencyFormatter.formatMonthKey(tx.competencyDateMillis)
                     val isLocked = periodKey in lockedPeriodKeys
-                    Box(modifier = Modifier.animateItem()) {
+                    Box(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(320, easing = FastOutSlowInEasing),
+                            placementSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
+                            fadeOutSpec = tween(240, easing = FastOutSlowInEasing)
+                        )
+                    ) {
                         TransactionMetallicRow(
                             tx = tx,
                             categoryName = catName,
@@ -652,16 +713,35 @@ private fun StatusTagPill(status: TransactionStatus) {
         TransactionStatus.PLANNED -> Triple("PREVISTO", colors.graphiteElevated, colors.textSecondary)
         TransactionStatus.CANCELLED -> Triple("CANCELADO", colors.graphiteDeep, colors.textMuted)
     }
+    val animatedBg by animateColorAsState(
+        targetValue = bg,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "status_pill_bg"
+    )
+    val animatedFg by animateColorAsState(
+        targetValue = fg,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "status_pill_fg"
+    )
     Box(
         modifier = Modifier
             .clip(asymmetricChamferShape(5.dp))
-            .background(bg)
+            .background(animatedBg)
             .padding(horizontal = 7.dp, vertical = 2.dp)
     ) {
-        EngravedLabel(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = fg
-        )
+        AnimatedContent(
+            targetState = label,
+            transitionSpec = {
+                fadeIn(tween(340, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(240, easing = FastOutSlowInEasing))
+            },
+            label = "status_pill_label"
+        ) { targetLabel ->
+            EngravedLabel(
+                text = targetLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = animatedFg
+            )
+        }
     }
 }

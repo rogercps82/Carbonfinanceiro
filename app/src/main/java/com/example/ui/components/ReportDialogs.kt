@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterAlt
@@ -24,10 +23,8 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,8 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.TransactionEntity
@@ -82,146 +77,107 @@ fun ReportDateRangeDialog(
         errorMessage = null
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Período Personalizado",
+        subtitle = "FILTRO DE DATAS DE RELATÓRIO",
+        icon = Icons.Default.CalendarMonth,
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("report_date_range_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Cancelar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            MetallicButton(
+                text = "Aplicar",
+                tone = FinancialTone.TELEMETRY,
+                onClick = {
+                    val parsedStart = runCatching { sdf.parse(startText.trim()) }.getOrNull()
+                    val parsedEnd = runCatching { sdf.parse(endText.trim()) }.getOrNull()
+                    if (parsedStart == null || parsedEnd == null) {
+                        errorMessage = "Use o formato válido dd/MM/aaaa (ex.: 01/03/2026)."
+                    } else {
+                        val startCal = Calendar.getInstance().apply {
+                            time = parsedStart
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        val endCal = Calendar.getInstance().apply {
+                            time = parsedEnd
+                            set(Calendar.HOUR_OF_DAY, 23)
+                            set(Calendar.MINUTE, 59)
+                            set(Calendar.SECOND, 59)
+                            set(Calendar.MILLISECOND, 999)
+                        }
+                        if (startCal.timeInMillis > endCal.timeInMillis) {
+                            errorMessage = "A data inicial não pode ser posterior à data final."
+                        } else {
+                            onApply(startCal.timeInMillis, endCal.timeInMillis)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("report_apply_date_range_button")
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("report_date_range_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.CYAN,
-                contentPadding = PaddingValues(18.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.CalendarMonth,
-                            contentDescription = null,
-                            tint = colors.telemetryCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        EngravedText(
-                            text = "Período Personalizado",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf("30d" to 30, "90d" to 90, "180d" to 180, "365d" to 365).forEach { (label, days) ->
-                        MetallicFilterChip(
-                            label = label,
-                            selected = false,
-                            accentColor = colors.telemetryCyan,
-                            onClick = { applyQuickPresetDays(days) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                val fieldColors = vexFinMetallicTextFieldColors(colors.telemetryCyan)
-
-                OutlinedTextField(
-                    value = startText,
-                    onValueChange = { startText = it; errorMessage = null },
-                    label = { Text("Data Inicial (dd/MM/aaaa)") },
-                    singleLine = true,
-                    shape = asymmetricChamferShape(8.dp),
-                    colors = fieldColors,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("report_start_date_input")
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = endText,
-                    onValueChange = { endText = it; errorMessage = null },
-                    label = { Text("Data Final (dd/MM/aaaa)") },
-                    singleLine = true,
-                    shape = asymmetricChamferShape(8.dp),
-                    colors = fieldColors,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("report_end_date_input")
-                )
-
-                if (errorMessage != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    EngravedLabel(
-                        text = errorMessage!!,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.expenseRedBright
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MetallicButton(
-                        text = "Cancelar",
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onDismiss,
+                listOf("30d" to 30, "90d" to 90, "180d" to 180, "365d" to 365).forEach { (label, days) ->
+                    MetallicFilterChip(
+                        label = label,
+                        selected = false,
+                        accentColor = colors.telemetryCyan,
+                        onClick = { applyQuickPresetDays(days) },
                         modifier = Modifier.weight(1f)
                     )
-                    MetallicButton(
-                        text = "Aplicar",
-                        tone = FinancialTone.TELEMETRY,
-                        onClick = {
-                            val parsedStart = runCatching { sdf.parse(startText.trim()) }.getOrNull()
-                            val parsedEnd = runCatching { sdf.parse(endText.trim()) }.getOrNull()
-                            if (parsedStart == null || parsedEnd == null) {
-                                errorMessage = "Use o formato válido dd/MM/aaaa (ex.: 01/03/2026)."
-                            } else {
-                                val startCal = Calendar.getInstance().apply {
-                                    time = parsedStart
-                                    set(Calendar.HOUR_OF_DAY, 0)
-                                    set(Calendar.MINUTE, 0)
-                                    set(Calendar.SECOND, 0)
-                                    set(Calendar.MILLISECOND, 0)
-                                }
-                                val endCal = Calendar.getInstance().apply {
-                                    time = parsedEnd
-                                    set(Calendar.HOUR_OF_DAY, 23)
-                                    set(Calendar.MINUTE, 59)
-                                    set(Calendar.SECOND, 59)
-                                    set(Calendar.MILLISECOND, 999)
-                                }
-                                if (startCal.timeInMillis > endCal.timeInMillis) {
-                                    errorMessage = "A data inicial não pode ser posterior à data final."
-                                } else {
-                                    onApply(startCal.timeInMillis, endCal.timeInMillis)
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("report_apply_date_range_button")
-                    )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val fieldColors = vexFinMetallicTextFieldColors(colors.telemetryCyan)
+
+            OutlinedTextField(
+                value = startText,
+                onValueChange = { startText = it; errorMessage = null },
+                label = { Text("Data Inicial (dd/MM/aaaa)") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = fieldColors,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("report_start_date_input")
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = endText,
+                onValueChange = { endText = it; errorMessage = null },
+                label = { Text("Data Final (dd/MM/aaaa)") },
+                singleLine = true,
+                shape = asymmetricChamferShape(8.dp),
+                colors = fieldColors,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("report_end_date_input")
+            )
+
+            if (errorMessage != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                EngravedLabel(
+                    text = errorMessage!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.expenseRedBright
+                )
             }
         }
     }
@@ -242,47 +198,36 @@ fun AdvancedFiltersModal(
     val colors = LocalVexFinColors.current
     var draft by remember(currentFilter) { mutableStateOf(currentFilter) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = "Filtros Avançados",
+        subtitle = "SEGMENTAÇÃO ANALÍTICA",
+        icon = Icons.Default.FilterAlt,
+        accent = SteelAccent.CYAN,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("advanced_filters_dialog"),
+        footerContent = {
+            MetallicButton(
+                text = "Limpar",
+                tone = FinancialTone.NEUTRAL,
+                onClick = {
+                    onReset()
+                    onDismiss()
+                },
+                modifier = Modifier.weight(1f)
+            )
+            MetallicButton(
+                text = "Aplicar Filtros",
+                tone = FinancialTone.TELEMETRY,
+                onClick = {
+                    onApply(draft)
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .weight(1.3f)
+                    .testTag("apply_advanced_filters_button")
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .testTag("advanced_filters_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = SteelAccent.CYAN,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.FilterAlt,
-                            contentDescription = null,
-                            tint = colors.telemetryCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        EngravedText(
-                            text = "Filtros Avançados",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
 
                 Column(
                     modifier = Modifier
@@ -344,35 +289,6 @@ fun AdvancedFiltersModal(
                         onSelect = { draft = draft.copy(source = it) }
                     )
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MetallicButton(
-                        text = "Limpar",
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = {
-                            onReset()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetallicButton(
-                        text = "Aplicar Filtros",
-                        tone = FinancialTone.TELEMETRY,
-                        onClick = {
-                            onApply(draft)
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .testTag("apply_advanced_filters_button")
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -431,54 +347,93 @@ fun ReportTransactionInspectDialog(
     val remaining = (transaction.plannedAmountCents - transaction.effectiveAmountCents).coerceAtLeast(0L)
     val canSettle = remaining > 0L && transaction.status != TransactionStatus.CANCELLED && onSettleRemaining != null
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("report_tx_inspect_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
+    VexFinUnifiedDialogShell(
+        title = transaction.title,
+        subtitle = "DETALHAMENTO DO LANÇAMENTO",
+        icon = Icons.AutoMirrored.Filled.ReceiptLong,
+        iconTint = colors.steelHighlight,
+        accent = if (transaction.type == TransactionType.INCOME) SteelAccent.EMERALD else SteelAccent.CRIMSON,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("report_tx_inspect_dialog"),
+        footerContent = {
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = if (transaction.type == TransactionType.INCOME) SteelAccent.EMERALD else SteelAccent.CRIMSON,
-                contentPadding = PaddingValues(18.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                            contentDescription = null,
-                            tint = colors.steelHighlight,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            EngravedLabel(
-                                text = "DETALHAMENTO DO LANÇAMENTO",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.telemetryCyan
+                if (onEditClick != null || onHistoryClick != null || onDeleteClick != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onEditClick != null && transaction.status != TransactionStatus.CANCELLED) {
+                            MetallicButton(
+                                text = "Editar",
+                                icon = Icons.Default.Edit,
+                                tone = FinancialTone.TELEMETRY,
+                                onClick = {
+                                    onDismiss()
+                                    onEditClick(transaction)
+                                },
+                                modifier = Modifier.weight(1f)
                             )
-                            EngravedText(
-                                text = transaction.title,
-                                style = MaterialTheme.typography.titleLarge
+                        }
+                        if (onHistoryClick != null) {
+                            MetallicButton(
+                                text = "Histórico",
+                                icon = Icons.Default.History,
+                                tone = FinancialTone.NEUTRAL,
+                                onClick = {
+                                    onDismiss()
+                                    onHistoryClick(transaction)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (onDeleteClick != null && transaction.status != TransactionStatus.CANCELLED) {
+                            MetallicButton(
+                                text = "Excluir",
+                                icon = Icons.Default.DeleteOutline,
+                                tone = FinancialTone.NEGATIVE,
+                                onClick = {
+                                    onDismiss()
+                                    onDeleteClick(transaction)
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar", tint = colors.textSecondary)
-                    }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (canSettle) {
+                        MetallicButton(
+                            text = "Efetivar Restante",
+                            icon = Icons.Default.CheckCircle,
+                            tone = tone,
+                            onClick = {
+                                onSettleRemaining?.invoke(transaction)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    }
+                    MetallicButton(
+                        text = "Fechar",
+                        tone = FinancialTone.NEUTRAL,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
 
                 DebossedWellBox(
                     modifier = Modifier.fillMaxWidth(),
@@ -578,77 +533,6 @@ fun ReportTransactionInspectDialog(
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (onEditClick != null || onHistoryClick != null || onDeleteClick != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (onEditClick != null && transaction.status != TransactionStatus.CANCELLED) {
-                                MetallicButton(
-                                    text = "Editar",
-                                    icon = Icons.Default.Edit,
-                                    tone = FinancialTone.TELEMETRY,
-                                    onClick = {
-                                        onDismiss()
-                                        onEditClick(transaction)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (onHistoryClick != null) {
-                                MetallicButton(
-                                    text = "Histórico",
-                                    icon = Icons.Default.History,
-                                    tone = FinancialTone.NEUTRAL,
-                                    onClick = {
-                                        onDismiss()
-                                        onHistoryClick(transaction)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (onDeleteClick != null && transaction.status != TransactionStatus.CANCELLED) {
-                                MetallicButton(
-                                    text = "Excluir",
-                                    icon = Icons.Default.DeleteOutline,
-                                    tone = FinancialTone.NEGATIVE,
-                                    onClick = {
-                                        onDismiss()
-                                        onDeleteClick(transaction)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (canSettle) {
-                            MetallicButton(
-                                text = "Efetivar Restante",
-                                icon = Icons.Default.CheckCircle,
-                                tone = tone,
-                                onClick = {
-                                    onSettleRemaining?.invoke(transaction)
-                                    onDismiss()
-                                },
-                                modifier = Modifier.weight(1.2f)
-                            )
-                        }
-                        MetallicButton(
-                            text = "Fechar",
-                            tone = FinancialTone.NEUTRAL,
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
         }
     }
 }

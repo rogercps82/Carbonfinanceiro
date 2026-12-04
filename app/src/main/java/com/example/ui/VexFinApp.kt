@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +108,7 @@ import com.example.ui.components.NewVehicleDialog
 import com.example.ui.components.NewVehicleEventDialog
 import com.example.ui.components.PeriodConflictResolutionDialog
 import com.example.ui.components.ProtectedTransactionDialog
+import com.example.ui.components.SteelAccent
 import com.example.ui.components.TransactionHistoryDialog
 import com.example.ui.components.TransferDialog
 import com.example.ui.components.VexFinGlobalManualBackupPendingBanner

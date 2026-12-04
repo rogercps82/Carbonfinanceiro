@@ -21,9 +21,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -37,12 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.TransactionEntity
@@ -100,6 +103,8 @@ private val justifiedNumericInputStyle
 @Composable
 private fun VexFinMetallicDialogShell(
     title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
     titleTone: FinancialTone = FinancialTone.NEUTRAL,
     accent: SteelAccent = SteelAccent.NONE,
     onDismiss: () -> Unit,
@@ -107,79 +112,29 @@ private fun VexFinMetallicDialogShell(
     confirmContent: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val colors = LocalVexFinColors.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp),
-                cornerRadius = 18.dp,
-                accent = accent,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    EngravedText(
-                        text = title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        tone = titleTone,
-                        autoSize = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fechar diálogo",
-                            tint = colors.textSecondary
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                EngravedDivider()
-                Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 480.dp)
-                ) {
-                    content()
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MetallicButton(
-                        text = dismissLabel,
-                        tone = FinancialTone.NEUTRAL,
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (confirmContent != null) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            confirmContent()
-                        }
-                    }
+    VexFinUnifiedDialogShell(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        titleTone = titleTone,
+        accent = accent,
+        onDismiss = onDismiss,
+        maxBodyHeight = 490.dp,
+        footerContent = {
+            MetallicButton(
+                text = dismissLabel,
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            if (confirmContent != null) {
+                Box(modifier = Modifier.weight(1f)) {
+                    confirmContent()
                 }
             }
-        }
-    }
+        },
+        content = content
+    )
 }
 
 @Composable
@@ -285,6 +240,8 @@ fun NewTransactionDialog(
 
     VexFinMetallicDialogShell(
         title = "$titlePrefix $typeLabel",
+        subtitle = if (isEditing) "ATUALIZAÇÃO DE LANÇAMENTO" else "NOVO REGISTRO FINANCEIRO",
+        icon = Icons.AutoMirrored.Filled.ReceiptLong,
         titleTone = dialogTone,
         accent = dialogAccent,
         onDismiss = onDismiss,
@@ -622,6 +579,8 @@ fun NewAccountDialog(
 
     VexFinMetallicDialogShell(
         title = "Nova Conta / Cartão",
+        subtitle = "CONTAS, CARTEIRAS & CARTÕES",
+        icon = Icons.Default.AccountBalance,
         accent = SteelAccent.CYAN,
         onDismiss = onDismiss,
         confirmContent = {
@@ -777,6 +736,8 @@ fun TransferDialog(
 
     VexFinMetallicDialogShell(
         title = "Transferência Interna",
+        subtitle = "MOVIMENTAÇÃO ENTRE CONTAS",
+        icon = Icons.Default.SwapHoriz,
         accent = SteelAccent.CYAN,
         onDismiss = onDismiss,
         confirmContent = if (bankAccounts.size >= 2) {
@@ -866,6 +827,8 @@ fun NewVehicleDialog(
 
     VexFinMetallicDialogShell(
         title = "Cadastrar Veículo",
+        subtitle = "FROTA & QUILOMETRAGEM",
+        icon = Icons.Default.DirectionsCar,
         accent = SteelAccent.CYAN,
         onDismiss = onDismiss,
         confirmContent = {
@@ -975,6 +938,8 @@ fun NewVehicleEventDialog(
 
     VexFinMetallicDialogShell(
         title = "Novo Evento Veicular",
+        subtitle = "CUSTOS, ABASTECIMENTO & VIAGENS",
+        icon = Icons.Default.Build,
         accent = SteelAccent.CYAN,
         onDismiss = onDismiss,
         confirmContent = if (vehicles.isNotEmpty()) {
@@ -1159,6 +1124,8 @@ fun CustomPeriodDialog(
 
     VexFinMetallicDialogShell(
         title = "Período Personalizado",
+        subtitle = "JANELA DE ANÁLISE CONSOLIDADA",
+        icon = Icons.Default.CalendarMonth,
         accent = SteelAccent.EMERALD,
         onDismiss = onDismiss,
         confirmContent = {
@@ -1211,6 +1178,8 @@ fun PeriodConflictResolutionDialog(
     val colors = LocalVexFinColors.current
     VexFinMetallicDialogShell(
         title = "Conflito em Período Protegido",
+        subtitle = "AUDITORIA & INTEGRIDADE CONTÁBIL",
+        icon = Icons.Default.Warning,
         titleTone = FinancialTone.WARNING,
         accent = SteelAccent.AMBER,
         onDismiss = onDismiss,
@@ -1270,280 +1239,236 @@ fun CategoryExpensesDetailDialog(
     val categoryColor = Color(category.colorHex)
     val headerAccentColor = if (valueTone == FinancialTone.POSITIVE) colors.incomeGreen else colors.expenseRedBright
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    VexFinUnifiedDialogShell(
+        title = category.categoryName,
+        subtitle = "$categoryTypeLabel • ${periodLabel.uppercase()}",
+        subtitleColor = headerAccentColor,
+        leadingBadge = {
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(categoryColor)
+            )
+        },
+        accent = accent,
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("category_detail_dialog"),
+        titleTestTag = "category_detail_title",
+        closeTestTag = "category_detail_close_icon",
+        closeContentDescription = "Fechar detalhes da classe",
+        maxBodyHeight = 520.dp,
+        footerContent = {
+            MetallicButton(
+                text = "Fechar Detalhes",
+                tone = FinancialTone.NEUTRAL,
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("category_detail_close_button")
+            )
+        }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .testTag("category_detail_dialog"),
-            contentAlignment = Alignment.Center
-        ) {
-            MetallicSteelCard(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Executive Category KPIs inside recessed carbon-fiber DebossedWellBoxes
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                accent = accent,
-                contentPadding = PaddingValues(18.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                DebossedWellBox(
+                    modifier = Modifier.weight(1.25f),
+                    cornerRadius = 7.dp,
+                    accent = accent,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(categoryColor)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            EngravedLabel(
-                                text = "$categoryTypeLabel • ${periodLabel.uppercase()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = headerAccentColor
-                            )
-                            EngravedText(
-                                text = category.categoryName,
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.testTag("category_detail_title")
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("category_detail_close_icon")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Fechar detalhes da classe",
-                            tint = colors.textSecondary
-                        )
-                    }
+                    EngravedLabel(
+                        text = "TOTAL DA CLASSE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        autoSize = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    JustifiedEngravedCurrency(
+                        amountCents = category.amountCents,
+                        style = NumericKpiStyle,
+                        tone = valueTone,
+                        glowEnabled = true
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    JustifiedKeyValueRow(
+                        label = "Participação",
+                        value = String.format("%.1f%%", category.sharePercent),
+                        labelColor = colors.textMuted,
+                        valueTone = FinancialTone.NEUTRAL
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Executive Category KPIs inside recessed carbon-fiber DebossedWellBoxes
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                DebossedWellBox(
+                    modifier = Modifier.weight(1f),
+                    cornerRadius = 7.dp,
+                    accent = SteelAccent.NONE,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                 ) {
-                    DebossedWellBox(
-                        modifier = Modifier.weight(1.25f),
-                        cornerRadius = 13.dp,
-                        accent = accent,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        EngravedLabel(
-                            text = "TOTAL DA CLASSE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            autoSize = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        JustifiedEngravedCurrency(
-                            amountCents = category.amountCents,
-                            style = NumericKpiStyle,
-                            tone = valueTone,
-                            glowEnabled = true
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        JustifiedKeyValueRow(
-                            label = "Participação",
-                            value = String.format("%.1f%%", category.sharePercent),
-                            labelColor = colors.textMuted,
-                            valueTone = FinancialTone.NEUTRAL
-                        )
-                    }
-
-                    DebossedWellBox(
-                        modifier = Modifier.weight(1f),
-                        cornerRadius = 13.dp,
-                        accent = SteelAccent.NONE,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        EngravedLabel(
-                            text = "LANÇAMENTOS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            autoSize = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        EngravedText(
-                            text = "${expenses.size}",
-                            style = NumericKpiStyle,
-                            tone = FinancialTone.NEUTRAL,
-                            textAlign = TextAlign.End,
-                            autoSize = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        JustifiedKeyValueRow(
-                            label = if (category.plannedAmountCents != category.effectiveAmountCents) "Prev." else "Efet.",
-                            value = CurrencyFormatter.formatCents(
-                                if (category.plannedAmountCents != category.effectiveAmountCents) {
-                                    category.plannedAmountCents
-                                } else {
-                                    category.effectiveAmountCents
-                                }
-                            ),
-                            labelColor = colors.textMuted,
-                            valueTone = FinancialTone.NEUTRAL
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                EngravedDivider()
-                Spacer(modifier = Modifier.height(12.dp))
-
-                EngravedLabel(
-                    text = "DESPESAS DETALHADAS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.steelHighlight
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Scrollable list of detailed expense records inside recessed carbon-fiber wells
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (expenses.isEmpty()) {
-                        DebossedWellBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 12.dp,
-                            contentPadding = PaddingValues(12.dp)
-                        ) {
-                            EngravedLabel(
-                                text = "Nenhuma despesa detalhada encontrada neste período.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    } else {
-                        expenses.forEach { tx ->
-                            val accName = accountMap[tx.accountId]?.name ?: "Conta"
-                            val dateMillis = tx.settlementDateMillis ?: tx.dueDateMillis ?: tx.competencyDateMillis
-                            val displayAmount = if (usePlannedAmounts) tx.plannedAmountCents else tx.effectiveAmountCents
-                            val (statusLabel, statusTone) = when (tx.status) {
-                                TransactionStatus.SETTLED -> "Efetivado" to FinancialTone.POSITIVE
-                                TransactionStatus.PARTIALLY_SETTLED -> "Parcial" to FinancialTone.WARNING
-                                TransactionStatus.DUE -> "A Vencer" to FinancialTone.NEGATIVE
-                                TransactionStatus.PLANNED -> "Previsto" to FinancialTone.TELEMETRY
-                                TransactionStatus.CANCELLED -> "Cancelado" to FinancialTone.NEUTRAL
-                            }
-
-                            val itemModifier = if (onTransactionClick != null) {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(asymmetricChamferShape(10.dp))
-                                    .clickable { onTransactionClick(tx) }
-                                    .testTag("category_detail_tx_${tx.id}")
+                    EngravedLabel(
+                        text = "LANÇAMENTOS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        autoSize = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    EngravedText(
+                        text = "${expenses.size}",
+                        style = NumericKpiStyle,
+                        tone = FinancialTone.NEUTRAL,
+                        textAlign = TextAlign.End,
+                        autoSize = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    JustifiedKeyValueRow(
+                        label = if (category.plannedAmountCents != category.effectiveAmountCents) "Prev." else "Efet.",
+                        value = CurrencyFormatter.formatCents(
+                            if (category.plannedAmountCents != category.effectiveAmountCents) {
+                                category.plannedAmountCents
                             } else {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .testTag("category_detail_tx_${tx.id}")
+                                category.effectiveAmountCents
                             }
+                        ),
+                        labelColor = colors.textMuted,
+                        valueTone = FinancialTone.NEUTRAL
+                    )
+                }
+            }
 
-                            DebossedWellBox(
-                                modifier = itemModifier,
-                                cornerRadius = 12.dp,
-                                accent = SteelAccent.NONE,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            Spacer(modifier = Modifier.height(12.dp))
+            EngravedDivider()
+            Spacer(modifier = Modifier.height(10.dp))
+
+            EngravedLabel(
+                text = "DESPESAS DETALHADAS",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.steelHighlight
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Scrollable list of detailed expense records inside recessed carbon-fiber wells
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 310.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (expenses.isEmpty()) {
+                    DebossedWellBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 7.dp,
+                        contentPadding = PaddingValues(12.dp)
+                    ) {
+                        EngravedLabel(
+                            text = "Nenhuma despesa detalhada encontrada neste período.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                } else {
+                    expenses.forEach { tx ->
+                        val accName = accountMap[tx.accountId]?.name ?: "Conta"
+                        val dateMillis = tx.settlementDateMillis ?: tx.dueDateMillis ?: tx.competencyDateMillis
+                        val displayAmount = if (usePlannedAmounts) tx.plannedAmountCents else tx.effectiveAmountCents
+                        val (statusLabel, statusTone) = when (tx.status) {
+                            TransactionStatus.SETTLED -> "Efetivado" to FinancialTone.POSITIVE
+                            TransactionStatus.PARTIALLY_SETTLED -> "Parcial" to FinancialTone.WARNING
+                            TransactionStatus.DUE -> "A Vencer" to FinancialTone.NEGATIVE
+                            TransactionStatus.PLANNED -> "Previsto" to FinancialTone.TELEMETRY
+                            TransactionStatus.CANCELLED -> "Cancelado" to FinancialTone.NEUTRAL
+                        }
+
+                        val itemModifier = if (onTransactionClick != null) {
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(asymmetricChamferShape(8.dp))
+                                .clickable { onTransactionClick(tx) }
+                                .testTag("category_detail_tx_${tx.id}")
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("category_detail_tx_${tx.id}")
+                        }
+
+                        DebossedWellBox(
+                            modifier = itemModifier,
+                            cornerRadius = 7.dp,
+                            accent = SteelAccent.NONE,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val installmentSuffix = if (tx.installmentTotal > 1) {
-                                            " (${tx.installmentIndex}/${tx.installmentTotal})"
-                                        } else ""
-                                        EngravedText(
-                                            text = tx.title + installmentSuffix,
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                        Spacer(modifier = Modifier.height(3.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val installmentSuffix = if (tx.installmentTotal > 1) {
+                                        " (${tx.installmentIndex}/${tx.installmentTotal})"
+                                    } else ""
+                                    EngravedText(
+                                        text = tx.title + installmentSuffix,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    EngravedLabel(
+                                        text = "$accName • ${CurrencyFormatter.formatShortDate(dateMillis)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        autoSize = true
+                                    )
+                                    if (tx.notes.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         EngravedLabel(
-                                            text = "$accName • ${CurrencyFormatter.formatShortDate(dateMillis)}",
+                                            text = tx.notes,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted,
-                                            autoSize = true
+                                            color = colors.textSecondary,
+                                            maxLines = 2
                                         )
-                                        if (tx.notes.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            EngravedLabel(
-                                                text = tx.notes,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textSecondary,
-                                                maxLines = 2
-                                            )
-                                        }
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column(
-                                        modifier = Modifier.widthIn(min = 108.dp, max = 148.dp),
-                                        horizontalAlignment = Alignment.End
-                                    ) {
-                                        JustifiedEngravedCurrency(
-                                            amountCents = displayAmount,
-                                            style = NumericCompactStyle,
-                                            tone = valueTone,
-                                            glowEnabled = true
-                                        )
-                                        Spacer(modifier = Modifier.height(3.dp))
-                                        EngravedText(
-                                            text = statusLabel,
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(
+                                    modifier = Modifier.widthIn(min = 108.dp, max = 148.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    JustifiedEngravedCurrency(
+                                        amountCents = displayAmount,
+                                        style = NumericCompactStyle,
+                                        tone = valueTone,
+                                        glowEnabled = true
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    EngravedText(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        tone = statusTone,
+                                        textAlign = TextAlign.End,
+                                        autoSize = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (tx.status == TransactionStatus.PARTIALLY_SETTLED) {
+                                        EngravedLabel(
+                                            text = "Prev.: ${CurrencyFormatter.formatCents(tx.plannedAmountCents)}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            tone = statusTone,
+                                            color = colors.textMuted,
                                             textAlign = TextAlign.End,
                                             autoSize = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
-                                        if (tx.status == TransactionStatus.PARTIALLY_SETTLED) {
-                                            EngravedLabel(
-                                                text = "Prev.: ${CurrencyFormatter.formatCents(tx.plannedAmountCents)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.textMuted,
-                                                textAlign = TextAlign.End,
-                                                autoSize = true,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                MetallicButton(
-                    text = "Fechar Detalhes",
-                    tone = FinancialTone.NEUTRAL,
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("category_detail_close_button")
-                )
             }
         }
     }

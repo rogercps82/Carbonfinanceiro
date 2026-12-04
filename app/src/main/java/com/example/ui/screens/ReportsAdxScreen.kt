@@ -391,36 +391,103 @@ fun ReportsAdxScreen(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
                 .testTag("reports_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header
+            // Clean unobstructed header
             item {
-                Column {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     EngravedLabel(
-                        text = "RELATÓRIOS AVANÇADOS • AUDITORIA • ADX • BACKUP",
+                        text = "RELATÓRIOS • ADX • BACKUP",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.telemetryCyan
+                        color = colors.telemetryCyan,
+                        autoSize = true
                     )
                     EngravedText(
                         text = "Relatórios & ADX",
-                        style = MaterialTheme.typography.headlineLarge
+                        style = MaterialTheme.typography.headlineMedium,
+                        autoSize = true
                     )
                 }
             }
 
-            // Unified Advanced Filter Control Plate
+            // Compact single-row Export & Share strip (clear labels, zero header clutter)
+            item {
+                MetallicSteelCard(
+                    modifier = Modifier.testTag("reports_export_bar"),
+                    cornerRadius = 14.dp,
+                    accent = SteelAccent.NONE,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MetallicButton(
+                                text = "PDF",
+                                icon = Icons.Default.PictureAsPdf,
+                                tone = FinancialTone.TELEMETRY,
+                                enabled = !isExporting,
+                                onClick = { exportDialogInitialFormat = ExportFormat.PDF },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("report_export_pdf_btn")
+                            )
+                            MetallicButton(
+                                text = "CSV",
+                                icon = Icons.Default.TableChart,
+                                tone = FinancialTone.POSITIVE,
+                                enabled = !isExporting,
+                                onClick = { exportDialogInitialFormat = ExportFormat.CSV },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("report_export_csv_btn")
+                            )
+                            MetallicButton(
+                                text = "Enviar",
+                                icon = Icons.Default.Share,
+                                tone = FinancialTone.NEUTRAL,
+                                enabled = !isExporting,
+                                onClick = {
+                                    val existing = lastExportArtifact
+                                    if (existing != null && existing.file.exists()) {
+                                        triggerShare(existing)
+                                    } else {
+                                        exportDialogInitialFormat = ExportFormat.PDF
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("report_share_btn")
+                            )
+                        }
+                        if (!exportStatusMessage.isNullOrBlank() && exportDialogInitialFormat == null) {
+                            EngravedLabel(
+                                text = exportStatusMessage!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (exportStatusIsError) colors.expenseRedBright else colors.incomeGreen,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact Unified Filter Control Plate
             item {
                 MetallicSteelCard(
                     modifier = Modifier.testTag("reports_filter_plate"),
-                    cornerRadius = 18.dp,
+                    cornerRadius = 16.dp,
                     accent = SteelAccent.CYAN,
-                    contentPadding = PaddingValues(14.dp)
+                    specularTriggerKey = "${filter.period.type}_${filter.period.referenceMillis}_${filter.regime}",
+                    contentPadding = PaddingValues(10.dp)
                 ) {
-                    // Row 1: Full-width Period Navigation Well (eliminates crowding on 360dp screens)
+                    // Row 1: Compact Period Navigation Well
                     DebossedWellBox(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 12.dp,
+                        cornerRadius = 11.dp,
                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                     ) {
                         Row(
@@ -445,7 +512,7 @@ fun ReportsAdxScreen(
                                     .weight(1f)
                                     .clip(asymmetricChamferShape(6.dp))
                                     .clickable { showMonthYearPicker = true }
-                                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
                                     .testTag("report_month_year_picker_btn"),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -473,36 +540,9 @@ fun ReportsAdxScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    // Row 1B: Balanced Custom Date Picker + Advanced Filters triggers
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MetallicFilterChip(
-                            label = "Datas",
-                            selected = filter.period.type == PeriodFilterType.CUSTOM,
-                            accentColor = colors.telemetryCyan,
-                            onClick = { showDateRangeDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("report_custom_dates_chip")
-                        )
-                        MetallicFilterChip(
-                            label = if (extraFilterCount > 0) "Filtros ($extraFilterCount)" else "Filtros",
-                            selected = extraFilterCount > 0,
-                            accentColor = colors.warningAmber,
-                            onClick = { showAdvancedFilters = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("report_advanced_filters_chip")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Row 2: Period Presets + Regime Toggle (Efetivado / Previsto)
+                    // Row 2: Direct, unambiguous Regime, Scope & Filters row (nothing hidden behind dropdowns)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -510,6 +550,15 @@ fun ReportsAdxScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ReportRegime.entries.forEach { reg ->
+                            MetallicFilterChip(
+                                label = reg.labelPt,
+                                selected = filter.regime == reg,
+                                accentColor = if (reg == ReportRegime.EFFECTIVE) colors.incomeGreen else colors.warningAmber,
+                                onClick = { onUpdateReportFilter { it.copy(regime = reg) } },
+                                modifier = Modifier.testTag("report_regime_${reg.name.lowercase()}")
+                            )
+                        }
                         listOf(
                             PeriodFilterType.MONTHLY,
                             PeriodFilterType.ANNUAL,
@@ -523,23 +572,25 @@ fun ReportsAdxScreen(
                                 onClick = { onSelectPeriodType(pt) }
                             )
                         }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        ReportRegime.entries.forEach { reg ->
-                            MetallicFilterChip(
-                                label = reg.labelPt,
-                                selected = filter.regime == reg,
-                                accentColor = if (reg == ReportRegime.EFFECTIVE) colors.incomeGreen else colors.warningAmber,
-                                onClick = { onUpdateReportFilter { it.copy(regime = reg) } },
-                                modifier = Modifier.testTag("report_regime_${reg.name.lowercase()}")
-                            )
-                        }
+                        MetallicFilterChip(
+                            label = "Datas",
+                            selected = filter.period.type == PeriodFilterType.CUSTOM,
+                            accentColor = colors.telemetryCyan,
+                            onClick = { showDateRangeDialog = true },
+                            modifier = Modifier.testTag("report_custom_dates_chip")
+                        )
+                        MetallicFilterChip(
+                            label = if (extraFilterCount > 0) "Filtros ($extraFilterCount)" else "Filtros",
+                            selected = extraFilterCount > 0,
+                            accentColor = colors.warningAmber,
+                            onClick = { showAdvancedFilters = true },
+                            modifier = Modifier.testTag("report_advanced_filters_chip")
+                        )
                     }
 
                     // Active Extra Filters Summary Pill
                     if (extraFilterCount > 0) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         val activeParts = buildList {
                             filter.accountId?.let { add("Conta: ${accountMap[it]?.name ?: it}") }
                             filter.categoryId?.let { add("Cat: ${categoryMap[it]?.name ?: it}") }
@@ -566,91 +617,6 @@ fun ReportsAdxScreen(
                                 onClick = onResetReportFilters
                             )
                         }
-                    }
-                }
-            }
-
-            // Stage 3C Export & Native Share Action Bar
-            item(key = "reports_export_bar") {
-                MetallicSteelCard(
-                    modifier = Modifier.testTag("reports_export_bar"),
-                    cornerRadius = 16.dp,
-                    accent = SteelAccent.EMERALD,
-                    contentPadding = PaddingValues(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EngravedLabel(
-                            text = "EXPORTAR & COMPARTILHAR (${filter.regime.labelPt.uppercase()})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.telemetryCyan,
-                            autoSize = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        lastExportArtifact?.let { art ->
-                            Spacer(modifier = Modifier.width(8.dp))
-                            EngravedLabel(
-                                text = "${art.format.labelPt} pronto",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.incomeGreen
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MetallicButton(
-                            text = "PDF",
-                            icon = Icons.Default.PictureAsPdf,
-                            tone = FinancialTone.TELEMETRY,
-                            enabled = !isExporting,
-                            onClick = { exportDialogInitialFormat = ExportFormat.PDF },
-                            modifier = Modifier
-                                .weight(0.85f)
-                                .testTag("report_export_pdf_btn")
-                        )
-                        MetallicButton(
-                            text = "CSV",
-                            icon = Icons.Default.TableChart,
-                            tone = FinancialTone.POSITIVE,
-                            enabled = !isExporting,
-                            onClick = { exportDialogInitialFormat = ExportFormat.CSV },
-                            modifier = Modifier
-                                .weight(0.85f)
-                                .testTag("report_export_csv_btn")
-                        )
-                        MetallicButton(
-                            text = "Compartilhar",
-                            icon = Icons.Default.Share,
-                            tone = FinancialTone.NEUTRAL,
-                            enabled = !isExporting,
-                            onClick = {
-                                val existing = lastExportArtifact
-                                if (existing != null && existing.file.exists()) {
-                                    triggerShare(existing)
-                                } else {
-                                    exportDialogInitialFormat = ExportFormat.PDF
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .testTag("report_share_btn")
-                        )
-                    }
-                    if (!exportStatusMessage.isNullOrBlank() && exportDialogInitialFormat == null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        EngravedLabel(
-                            text = exportStatusMessage!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (exportStatusIsError) colors.expenseRedBright else colors.incomeGreen,
-                            maxLines = 2
-                        )
                     }
                 }
             }
