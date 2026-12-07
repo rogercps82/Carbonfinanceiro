@@ -329,7 +329,6 @@ internal fun interpolateFormattedMetric(raw: String, progress: Float): String {
  * Crisp, razor-sharp Executive typography renderer with high contrast and ZERO decorative neon glow
  * or fuzzy multi-layer halos.
  */
-@Composable
 /**
  * Shared text entry point. Financial values and safe standalone counters automatically receive
  * viewport-triggered count-up motion, including screens that use EngravedText directly.
@@ -386,6 +385,7 @@ private fun shouldAnimateFormattedMetric(raw: String): Boolean {
         KmTokenRegex.matches(value)
 }
 
+@Composable
 private fun EngravedTextStatic(
     text: String,
     modifier: Modifier = Modifier,
