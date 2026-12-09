@@ -763,6 +763,7 @@ fun VexFinApp(
  *   that physically glides across intermediate tabs (e.g., Painel -> ADX) when switching sections.
  */
 @Composable
+/** Bottom navigation with animated steel carriage and tactile selection feedback. */
 private fun MetallicBottomBar(
     currentRoute: String,
     manualBackupPending: Boolean,
@@ -1091,6 +1092,7 @@ private fun MetallicBottomBar(
  * featuring the same smooth sliding 3D selection carriage animation vertically.
  */
 @Composable
+/** Expanded-layout navigation with the same tactile selection feedback. */
 private fun MetallicSideRail(
     currentRoute: String,
     manualBackupPending: Boolean,
