@@ -1238,7 +1238,7 @@ private fun MetallicSideRail(
                                 indication = null
                             ) {
                                 if (item.route != currentRoute) {
-                                    LocalHapticFeedback.current.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(item.route)
                                 }
                             }
