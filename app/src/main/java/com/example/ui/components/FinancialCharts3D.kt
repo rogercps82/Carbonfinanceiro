@@ -535,7 +535,7 @@ fun CategoryDonutChart3D(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
-    var selectedIndex by remember(items) { mutableStateOf(items.lastIndex.coerceAtLeast(0)) }
+    var selectedIndex by remember(items) { mutableStateOf(-1) }
     val haptic = LocalHapticFeedback.current
     val selectedItem = items.getOrNull(selectedIndex)
     val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
