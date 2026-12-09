@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +61,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -530,6 +535,9 @@ fun CategoryDonutChart3D(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
+    var selectedIndex by remember(items) { mutableStateOf(-1) }
+    val haptic = LocalHapticFeedback.current
+    val selectedItem = items.getOrNull(selectedIndex)
     val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
     val animProgress = remember(items) { Animatable(0f) }
 
@@ -616,15 +624,15 @@ fun CategoryDonutChart3D(
                     drawPath(path = bedPath, color = Color(0xFF121721))
 
                     // Precompute active slices
-                    data class DonutSlice(val start: Float, val sweep: Float, val color: Color)
+                    data class DonutSlice(val index: Int, val start: Float, val sweep: Float, val color: Color)
                     val slices = buildList {
                         var startAngle = -90f
-                        for (item in items) {
+                        items.forEachIndexed { index, item ->
                             val rawSweep = (item.sharePercent / 100f) * 360f * animProgress.value
                             if (rawSweep > 1f) {
                                 val gap = if (items.size > 1) 2.2f else 0.5f
                                 val clamped = (rawSweep - gap).coerceAtLeast(1f).coerceAtMost(359.2f)
-                                add(DonutSlice(startAngle, clamped, Color(item.colorHex)))
+                                add(DonutSlice(index, startAngle, clamped, Color(item.colorHex)))
                             }
                             startAngle += rawSweep
                         }
@@ -680,8 +688,8 @@ fun CategoryDonutChart3D(
                         )
                         drawPath(
                             path = topPath,
-                            color = Color(0x40FFFFFF),
-                            style = Stroke(width = 0.85.dp.toPx())
+                            color = if (slice.index == selectedIndex) Color.White.copy(alpha = 0.92f) else Color(0x40FFFFFF),
+                            style = Stroke(width = if (slice.index == selectedIndex) 1.8.dp.toPx() else 0.85.dp.toPx())
                         )
                     }
 
@@ -707,12 +715,13 @@ fun CategoryDonutChart3D(
                         .padding(bottom = 12.dp)
                 ) {
                     EngravedLabel(
-                        text = "TOTAL",
+                        text = selectedItem?.categoryName?.uppercase()?.take(13) ?: "TOTAL",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted
+                        color = colors.textMuted,
+                        maxLines = 1
                     )
                     AnimatedEngravedCurrency(
-                        amountCents = totalCents,
+                        amountCents = selectedItem?.amountCents ?: totalCents,
                         style = MaterialTheme.typography.labelMedium,
                         tone = FinancialTone.NEGATIVE,
                         justified = false,
@@ -737,9 +746,18 @@ fun CategoryDonutChart3D(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                legendEntries.forEach { (label, share, dotColor) ->
+                legendEntries.forEachIndexed { index, (label, share, dotColor) ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .clickable {
+                                if (items.size <= 5 || index < 4) {
+                                    selectedIndex = index.coerceAtMost(items.lastIndex)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -1179,6 +1197,9 @@ fun MonthlyEvolutionBarChart3D(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVexFinColors.current
+    var selectedIndex by remember(points) { mutableStateOf(points.lastIndex.coerceAtLeast(0)) }
+    val haptic = LocalHapticFeedback.current
+    val selectedPoint = points.getOrNull(selectedIndex)
     val (hasEnteredViewport, viewportModifier) = rememberViewportEntry()
     val animProgress = remember(points) { Animatable(0f) }
 
@@ -1219,6 +1240,20 @@ fun MonthlyEvolutionBarChart3D(
         cornerRadius = 8.dp,
         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp)
     ) {
+        selectedPoint?.let { point ->
+            DebossedWellBox(
+                modifier = Modifier.fillMaxWidth().testTag("monthly_evolution_selected_value"),
+                cornerRadius = 9.dp,
+                accent = SteelAccent.CYAN,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    EngravedLabel(text = point.monthLabel, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                    EngravedLabel(text = "Rec. ${CurrencyFormatter.formatCents(point.incomeCents)} • Desp. ${CurrencyFormatter.formatCents(point.expenseCents)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, autoSize = true)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         AutovexScaleHeaderRow(
             minLabel = "R$\u00A00",
             maxLabel = formatCompactScaleCents(maxVal),
@@ -1257,7 +1292,7 @@ fun MonthlyEvolutionBarChart3D(
 
             points.forEachIndexed { idx, pt ->
                 val centerX = idx * groupWidth + groupWidth / 2f - depthX * 0.35f
-                val isLast = idx == points.lastIndex
+                val isLast = idx == selectedIndex
 
                 if (isLast) {
                     drawRoundRect(
@@ -1314,10 +1349,28 @@ fun MonthlyEvolutionBarChart3D(
                 EngravedLabel(
                     text = pt.monthLabel.substringBefore("/"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (idx == points.lastIndex) colors.textPrimary else colors.textMuted,
+                    color = if (idx == selectedIndex) colors.textPrimary else colors.textMuted,
                     textAlign = TextAlign.Center,
                     autoSize = true,
                     modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            points.forEachIndexed { idx, point ->
+                MetallicFilterChip(
+                    label = point.monthLabel.substringBefore("/"),
+                    selected = idx == selectedIndex,
+                    accentColor = colors.telemetryCyan,
+                    onClick = {
+                        selectedIndex = idx
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    modifier = Modifier.testTag("monthly_evolution_month_${idx}")
                 )
             }
         }

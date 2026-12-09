@@ -17,6 +17,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -101,7 +102,7 @@ import com.example.ui.components.CustomPeriodDialog
 import com.example.ui.components.DeleteTransactionConfirmDialog
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.ManageCategoriesDialog
-import com.example.ui.components.NaturalSteelPlateBackground
+import com.example.ui.components.SilkFabricBackground
 import com.example.ui.components.NewAccountDialog
 import com.example.ui.components.NewTransactionDialog
 import com.example.ui.components.NewVehicleDialog
@@ -266,7 +267,7 @@ fun VexFinApp(
         }
     }
 
-    NaturalSteelPlateBackground {
+    SilkFabricBackground {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 680.dp
 
@@ -762,12 +763,14 @@ fun VexFinApp(
  *   that physically glides across intermediate tabs (e.g., Painel -> ADX) when switching sections.
  */
 @Composable
+/** Bottom navigation with animated steel carriage and tactile selection feedback. */
 private fun MetallicBottomBar(
     currentRoute: String,
     manualBackupPending: Boolean,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val hapticFeedback = LocalHapticFeedback.current
     val brushedShader = rememberDarkBrushedSteelShader()
 
     val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
@@ -1013,11 +1016,14 @@ private fun MetallicBottomBar(
             ) {
                 mainNavItems.forEachIndexed { index, item ->
                     val selected = currentRoute == item.route
-                    // Smooth proximity interpolation so tabs light up fluidly as the carriage glides across
+                    val navInteractionSource = remember(item.route) { MutableInteractionSource() }
+                    val isNavPressed by navInteractionSource.collectIsPressedAsState()
+                    // Smooth proximity interpolation so tabs light up fluidly as the carriage glides across.
+                    // A tiny press response complements the sliding steel carriage without adding heavy effects.
                     val proximity = (1f - kotlin.math.abs(animatedIndex - index.toFloat())).coerceIn(0f, 1f)
                     val tabTint = lerp(colors.textMuted, Color(0xFF33E890), proximity)
-                    val iconScale = 1f + 0.08f * proximity
-                    val liftPxOffset = -1.2f * proximity
+                    val iconScale = (1f + 0.08f * proximity) * if (isNavPressed) 0.92f else 1f
+                    val liftPxOffset = -1.2f * proximity + if (isNavPressed) 1.2f else 0f
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1025,10 +1031,19 @@ private fun MetallicBottomBar(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minWidth = 48.dp, minHeight = 54.dp)
+                            .graphicsLayer {
+                                scaleX = if (isNavPressed) 0.98f else 1f
+                                scaleY = if (isNavPressed) 0.98f else 1f
+                            }
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = navInteractionSource,
                                 indication = null
-                            ) { onSelect(item.route) }
+                            ) {
+                                if (item.route != currentRoute) {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(item.route)
+                                }
+                            }
                             .padding(horizontal = 4.dp, vertical = 7.dp)
                             .testTag("nav_${item.route}")
                     ) {
@@ -1077,12 +1092,14 @@ private fun MetallicBottomBar(
  * featuring the same smooth sliding 3D selection carriage animation vertically.
  */
 @Composable
+/** Expanded-layout navigation with the same tactile selection feedback. */
 private fun MetallicSideRail(
     currentRoute: String,
     manualBackupPending: Boolean,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val hapticFeedback = LocalHapticFeedback.current
     val brushedShader = rememberDarkBrushedSteelShader()
     val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
@@ -1203,6 +1220,8 @@ private fun MetallicSideRail(
             ) {
                 mainNavItems.forEachIndexed { index, item ->
                     val selected = currentRoute == item.route
+                    val navInteractionSource = remember(item.route) { MutableInteractionSource() }
+                    val isNavPressed by navInteractionSource.collectIsPressedAsState()
                     val proximity = (1f - kotlin.math.abs(animatedIndex - index.toFloat())).coerceIn(0f, 1f)
                     val tabTint = lerp(colors.textMuted, Color(0xFF33E890), proximity)
 
@@ -1212,10 +1231,19 @@ private fun MetallicSideRail(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(58.dp)
+                            .graphicsLayer {
+                                scaleX = if (isNavPressed) 0.98f else 1f
+                                scaleY = if (isNavPressed) 0.98f else 1f
+                            }
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = navInteractionSource,
                                 indication = null
-                            ) { onSelect(item.route) }
+                            ) {
+                                if (item.route != currentRoute) {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(item.route)
+                                }
+                            }
                             .padding(vertical = 6.dp, horizontal = 4.dp)
                             .testTag("rail_${item.route}")
                     ) {
