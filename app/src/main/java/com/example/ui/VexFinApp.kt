@@ -769,6 +769,7 @@ private fun MetallicBottomBar(
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val hapticFeedback = LocalHapticFeedback.current
     val brushedShader = rememberDarkBrushedSteelShader()
 
     val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
@@ -1038,7 +1039,7 @@ private fun MetallicBottomBar(
                                 indication = null
                             ) {
                                 if (item.route != currentRoute) {
-                                    LocalHapticFeedback.current.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(item.route)
                                 }
                             }
