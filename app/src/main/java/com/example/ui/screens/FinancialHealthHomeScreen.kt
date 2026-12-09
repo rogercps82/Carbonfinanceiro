@@ -232,7 +232,7 @@ fun FinancialHealthHomeScreen(
                     modifier = Modifier.testTag("home_analysis_card"),
                     cornerRadius = 22.dp,
                     accent = healthAccent,
-                    contentPadding = PaddingValues(18.dp)
+                    contentPadding = PaddingValues(20.dp)
                 ) {
                     // Card Header
                     Row(
@@ -280,7 +280,7 @@ fun FinancialHealthHomeScreen(
                             .testTag("home_score_well"),
                         cornerRadius = 15.dp,
                         accent = healthAccent,
-                        contentPadding = PaddingValues(14.dp)
+                        contentPadding = PaddingValues(16.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -416,7 +416,7 @@ fun FinancialHealthHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = 14.dp,
                         accent = SteelAccent.NONE,
-                        contentPadding = PaddingValues(12.dp)
+                        contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
