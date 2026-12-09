@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -154,7 +155,7 @@ fun VexFinSilkSplash(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier.fillMaxSize(),
-        enter = fadeIn(tween(180)),
+        enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(420)),
         exit = fadeOut(tween(320))
     ) {
         SilkFabricBackground {
