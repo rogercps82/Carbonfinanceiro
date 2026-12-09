@@ -35,8 +35,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 /**
- * Full-screen black silk backdrop. The layered curved satin folds are drawn with lightweight
- * Compose paths so the effect stays crisp without loading a large bitmap or taxing low-end devices.
+ * Graphite satin-silk backdrop with visible soft folds and a lifted mid-tone surface.
+ * The brighter fabric gives dark brushed-steel panels enough contrast to show their
+ * ambient and contact shadows without changing the panels themselves.
  */
 @Composable
 fun SilkFabricBackground(
@@ -46,7 +47,7 @@ fun SilkFabricBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF050608))
+            .background(Color(0xFF252A31))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
@@ -56,17 +57,16 @@ fun SilkFabricBackground(
             drawRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF090A0D),
-                        Color(0xFF1A1B20),
-                        Color(0xFF08090C),
-                        Color(0xFF030405)
+                        Color(0xFF343A44),
+                        Color(0xFF2B3039),
+                        Color(0xFF252A32),
+                        Color(0xFF303640)
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(w, h)
                 )
             )
 
-            // Broad diagonal satin folds: alternating soft highlights and deep fabric valleys.
             val folds = listOf(
                 Triple(0.02f, 0.24f, 0.46f),
                 Triple(0.31f, 0.53f, 0.76f),
@@ -88,15 +88,15 @@ fun SilkFabricBackground(
                     )
                     close()
                 }
-                val highlight = if (index == 1) 0x24E8EAF0 else 0x18C9CDD5
+                val highlight = if (index == 1) 0x42E5E9F0 else 0x30CDD3DE
                 drawPath(
                     path = path,
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color(0x08000000),
-                            Color(highlight),
                             Color(0x10000000),
-                            Color(0x28000000)
+                            Color(highlight),
+                            Color(0x18202732),
+                            Color(0x38202732)
                         ),
                         start = Offset(w * fold.first, 0f),
                         end = Offset(w * fold.third, h)
@@ -104,7 +104,6 @@ fun SilkFabricBackground(
                 )
             }
 
-            // Fine specular seams give the folds a silk-like sheen rather than a plastic gloss.
             val seamOne = Path().apply {
                 moveTo(w * 0.16f, 0f)
                 cubicTo(w * 0.35f, h * 0.28f, w * 0.25f, h * 0.68f, w * 0.47f, h)
@@ -113,27 +112,30 @@ fun SilkFabricBackground(
                 moveTo(w * 0.57f, 0f)
                 cubicTo(w * 0.76f, h * 0.30f, w * 0.61f, h * 0.70f, w * 0.84f, h)
             }
-            drawPath(
-                seamOne,
-                color = Color(0x20E5E8EF),
-                style = Stroke(width = 1.1f)
-            )
-            drawPath(
-                seamTwo,
-                color = Color(0x16D9DDE5),
-                style = Stroke(width = 0.8f)
+            drawPath(seamOne, color = Color(0x48E8EDF5), style = Stroke(width = 1.25f))
+            drawPath(seamTwo, color = Color(0x30D9E0EA), style = Stroke(width = 0.9f))
+
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0x304B5564),
+                        Color(0x183E4754),
+                        Color(0x00000000)
+                    ),
+                    center = Offset(w * 0.50f, h * 0.48f),
+                    radius = maxOf(w, h) * 0.76f
+                )
             )
 
-            // Soft vignette keeps the center readable while preserving visible folds at the edges.
             drawRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
                         Color(0x00000000),
-                        Color(0x26000000),
-                        Color(0x66000000)
+                        Color(0x10090C12),
+                        Color(0x38202731)
                     ),
-                    center = Offset(w * 0.52f, h * 0.48f),
-                    radius = maxOf(w, h) * 0.78f
+                    center = Offset(w * 0.50f, h * 0.48f),
+                    radius = maxOf(w, h) * 0.92f
                 )
             )
         }
@@ -141,7 +143,6 @@ fun SilkFabricBackground(
     }
 }
 
-/** Brief branded opening overlay; app content is already composed underneath it. */
 @Composable
 fun VexFinSilkSplash(
     modifier: Modifier = Modifier
