@@ -666,7 +666,7 @@ fun BrushedSteelCard3D(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 2.dp, end = 14.dp, bottom = 22.dp)
+            .padding(start = 2.dp, end = 12.dp, bottom = 16.dp)
             .drawBehind {
                 drawCenteredChamferExtrusionAndShadow(
                     width = size.width,
@@ -676,10 +676,10 @@ fun BrushedSteelCard3D(
                     skirtHeightPx = skirtYDp.toPx(),
                     skirtColorLeftRight = Color(0xFF0A0E14),
                     skirtColorCenter = Color(0xFF151B26),
-                    shadowOffsetXPx = if (activePressed) 1.6.dp.toPx() else 6.0.dp.toPx(),
-                    shadowDepthPx = if (activePressed) 2.6.dp.toPx() else 9.2.dp.toPx(),
-                    ambientAlpha = if (activePressed) 0.36f else 0.72f,
-                    contactAlpha = if (activePressed) 0.12f else 0.20f
+                    shadowOffsetXPx = if (activePressed) 1.2.dp.toPx() else 4.2.dp.toPx(),
+                    shadowDepthPx = if (activePressed) 2.2.dp.toPx() else 6.4.dp.toPx(),
+                    ambientAlpha = if (activePressed) 0.30f else 0.54f,
+                    contactAlpha = if (activePressed) 0.10f else 0.16f
                 )
             }
             .graphicsLayer {

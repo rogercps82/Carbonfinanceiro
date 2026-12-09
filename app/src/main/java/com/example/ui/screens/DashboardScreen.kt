@@ -139,7 +139,7 @@ fun DashboardScreen(
                     .widthIn(max = 760.dp)
                     .testTag("dashboard_list"),
                 contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Header on 3D Carbon Fiber background with quick return to SAÚDE FINANCEIRA
                 item {

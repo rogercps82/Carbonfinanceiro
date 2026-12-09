@@ -92,8 +92,8 @@ val VexFinTypography = Typography(
     bodySmall = TextStyle(
         fontFamily = PlusJakartaFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
         letterSpacing = 0.1.sp
     ),
     labelLarge = TextStyle(
@@ -106,15 +106,15 @@ val VexFinTypography = Typography(
     labelMedium = TextStyle(
         fontFamily = PlusJakartaFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 11.5.sp,
-        lineHeight = 15.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 16.sp,
         letterSpacing = 0.35.sp
     ),
     labelSmall = TextStyle(
         fontFamily = JetBrainsMonoFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 10.5.sp,
-        lineHeight = 14.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
         letterSpacing = 0.35.sp,
         fontFeatureSettings = "tnum"
     )
@@ -142,8 +142,8 @@ val NumericKpiStyle = TextStyle(
 val NumericCompactStyle = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 13.5.sp,
-    lineHeight = 18.sp,
+    fontSize = 14.5.sp,
+    lineHeight = 19.sp,
     letterSpacing = (-0.2).sp,
     fontFeatureSettings = "tnum"
 )

@@ -614,7 +614,7 @@ private fun BankAccountPlate(
     val accent = if (balanceCents >= 0L) SteelAccent.EMERALD else SteelAccent.CRIMSON
     MetallicSteelCard(
         accent = accent,
-        contentPadding = PaddingValues(16.dp)
+        contentPadding = PaddingValues(18.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -637,7 +637,7 @@ private fun BankAccountPlate(
                 modifier = Modifier.widthIn(min = 124.dp, max = 160.dp),
                 cornerRadius = 11.dp,
                 accent = accent,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 AnimatedEngravedCurrency(
                     amountCents = balanceCents,

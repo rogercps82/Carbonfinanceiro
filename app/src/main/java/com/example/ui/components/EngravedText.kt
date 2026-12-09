@@ -329,8 +329,64 @@ internal fun interpolateFormattedMetric(raw: String, progress: Float): String {
  * Crisp, razor-sharp Executive typography renderer with high contrast and ZERO decorative neon glow
  * or fuzzy multi-layer halos.
  */
+/**
+ * Shared text entry point. Financial values and safe standalone counters automatically receive
+ * viewport-triggered count-up motion, including screens that use EngravedText directly.
+ * Labels, dates, identifiers and ordinary prose remain static.
+ */
 @Composable
 fun EngravedText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    tone: FinancialTone = FinancialTone.NEUTRAL,
+    glowEnabled: Boolean = false,
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    textAlign: TextAlign? = null,
+    autoSize: Boolean = false,
+    minAutoSizeSp: TextUnit = 10.sp
+) {
+    if (shouldAnimateFormattedMetric(text)) {
+        AnimatedEngravedValue(
+            text = text,
+            modifier = modifier,
+            style = style,
+            tone = tone,
+            maxLines = maxLines,
+            overflow = overflow,
+            textAlign = textAlign,
+            autoSize = autoSize,
+            minAutoSizeSp = minAutoSizeSp
+        )
+    } else {
+        EngravedTextStatic(
+            text = text,
+            modifier = modifier,
+            style = style,
+            tone = tone,
+            glowEnabled = glowEnabled,
+            maxLines = maxLines,
+            overflow = overflow,
+            textAlign = textAlign,
+            autoSize = autoSize,
+            minAutoSizeSp = minAutoSizeSp
+        )
+    }
+}
+
+private fun shouldAnimateFormattedMetric(raw: String): Boolean {
+    val value = raw.trim()
+    return raw.contains("R$") ||
+        PercentTokenRegex.containsMatchIn(raw) ||
+        PureIntegerRegex.matches(value) ||
+        RevisionTokenRegex.containsMatchIn(raw) ||
+        TotalSuffixRegex.matches(value) ||
+        KmTokenRegex.matches(value)
+}
+
+@Composable
+private fun EngravedTextStatic(
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
@@ -438,7 +494,7 @@ fun AnimatedEngravedValue(
         interpolateFormattedMetric(text, valueProgress.value)
     }
 
-    EngravedText(
+    EngravedTextStatic(
         text = displayText,
         modifier = modifier
             .then(viewportModifier)
@@ -508,7 +564,7 @@ fun JustifiedEngravedCurrency(
                 )
             )
         }
-        EngravedText(
+        EngravedTextStatic(
             text = formatted,
             modifier = modifier
                 .fillMaxWidth()
@@ -534,7 +590,7 @@ fun JustifiedEngravedCurrency(
             )
         }
 
-        EngravedText(
+        EngravedTextStatic(
             text = formatted,
             modifier = modifier.fillMaxWidth(),
             style = style,
@@ -607,7 +663,7 @@ fun AnimatedEngravedCurrency(
             animateOnViewportEntry = false
         )
     } else {
-        EngravedText(
+        EngravedTextStatic(
             text = bindCurrencySymbol(
                 CurrencyFormatter.formatCents(
                     cents = animatedCents,
@@ -663,7 +719,7 @@ fun JustifiedKeyValueRow(
                     leadingValueContent()
                     Spacer(modifier = Modifier.width(4.dp))
                 }
-                EngravedText(
+                EngravedTextStatic(
                     text = value,
                     style = valueStyle,
                     tone = valueTone,
@@ -732,7 +788,7 @@ fun JustifiedKeyValueRow(
                 leadingValueContent()
                 Spacer(modifier = Modifier.width(4.dp))
             }
-            EngravedText(
+            EngravedTextStatic(
                 text = displayedValue,
                 style = valueStyle,
                 tone = valueTone,

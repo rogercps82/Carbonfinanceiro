@@ -274,7 +274,7 @@ fun VehiclesScreen(
                 items(state.vehicles, key = { it.id }) { v ->
                     MetallicSteelCard(
                         cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(14.dp)
+                        contentPadding = PaddingValues(16.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -516,7 +516,7 @@ private fun TransactionMetallicRow(
     MetallicSteelCard(
         accent = accent,
         cornerRadius = 16.dp,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -559,7 +559,7 @@ private fun TransactionMetallicRow(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 EngravedLabel(
                     text = "$categoryName • $accountName • ${CurrencyFormatter.formatShortDate(tx.competencyDateMillis)}",
                     style = MaterialTheme.typography.bodySmall,
@@ -575,7 +575,7 @@ private fun TransactionMetallicRow(
                         modifier = Modifier.widthIn(min = 104.dp, max = 142.dp),
                         cornerRadius = 10.dp,
                         accent = accent,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                     ) {
                         JustifiedEngravedCurrency(
                             amountCents = signedCents,
