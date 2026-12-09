@@ -1097,6 +1097,7 @@ private fun MetallicSideRail(
     onSelect: (String) -> Unit
 ) {
     val colors = LocalVexFinColors.current
+    val hapticFeedback = LocalHapticFeedback.current
     val brushedShader = rememberDarkBrushedSteelShader()
     val selectedIndex = mainNavItems.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
