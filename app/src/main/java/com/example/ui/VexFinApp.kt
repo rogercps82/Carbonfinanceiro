@@ -101,7 +101,7 @@ import com.example.ui.components.CustomPeriodDialog
 import com.example.ui.components.DeleteTransactionConfirmDialog
 import com.example.ui.components.EngravedLabel
 import com.example.ui.components.ManageCategoriesDialog
-import com.example.ui.components.NaturalSteelPlateBackground
+import com.example.ui.components.SilkFabricBackground
 import com.example.ui.components.NewAccountDialog
 import com.example.ui.components.NewTransactionDialog
 import com.example.ui.components.NewVehicleDialog
@@ -266,7 +266,7 @@ fun VexFinApp(
         }
     }
 
-    NaturalSteelPlateBackground {
+    SilkFabricBackground {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 680.dp
 
