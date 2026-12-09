@@ -417,12 +417,12 @@ fun ReportsAdxScreen(
                     modifier = Modifier.testTag("reports_export_bar"),
                     cornerRadius = 14.dp,
                     accent = SteelAccent.NONE,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             MetallicButton(
@@ -482,7 +482,7 @@ fun ReportsAdxScreen(
                     cornerRadius = 16.dp,
                     accent = SteelAccent.CYAN,
                     specularTriggerKey = "${filter.period.type}_${filter.period.referenceMillis}_${filter.regime}",
-                    contentPadding = PaddingValues(10.dp)
+                    contentPadding = PaddingValues(12.dp)
                 ) {
                     // Row 1: Compact Period Navigation Well
                     DebossedWellBox(
