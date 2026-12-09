@@ -1347,7 +1347,7 @@ fun MonthlyEvolutionBarChart3D(
                 EngravedLabel(
                     text = pt.monthLabel.substringBefore("/"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (idx == points.lastIndex) colors.textPrimary else colors.textMuted,
+                    color = if (idx == selectedIndex) colors.textPrimary else colors.textMuted,
                     textAlign = TextAlign.Center,
                     autoSize = true,
                     modifier = Modifier.weight(1f)
