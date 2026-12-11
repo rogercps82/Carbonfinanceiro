@@ -733,7 +733,12 @@ object AdxPackageReader {
         val result = mutableListOf<AdxTombstoneV1>()
         arr.forEachIndexed { idx, elem ->
             val obj = elem as? AdxJsonValue.Obj ?: return@forEachIndexed
-            val syncUuid = obj.stringOrNull("syncUuid") ?: obj.stringOrNull("sync_uuid")
+            // AUTOVEX 2.0 exports the deleted record identifier as entitySyncUuid.
+            // Accept both ADX receiver naming conventions without weakening UUID validation.
+            val syncUuid = obj.stringOrNull("syncUuid")
+                ?: obj.stringOrNull("sync_uuid")
+                ?: obj.stringOrNull("entitySyncUuid")
+                ?: obj.stringOrNull("entity_sync_uuid")
             val entityType = obj.stringOrNull("entityType") ?: obj.stringOrNull("entity_type").orEmpty()
             if (!AdxCanonicalJson.isValidSyncUuid(syncUuid)) {
                 errors.add("Tombstone #$idx com syncUuid inválido: '$syncUuid'.")
@@ -754,7 +759,11 @@ object AdxPackageReader {
                     entityType = entityType,
                     changeId = obj.stringOrNull("changeId") ?: obj.stringOrNull("change_id"),
                     changeSequence = obj.longOrNull("changeSequence") ?: obj.longOrNull("change_sequence") ?: (10_000L + idx),
-                    deletedAtMillis = obj.longOrNull("deletedAtMillis") ?: obj.longOrNull("deleted_at_millis") ?: 0L,
+                    deletedAtMillis = obj.longOrNull("deletedAtMillis")
+                        ?: obj.longOrNull("deleted_at_millis")
+                        ?: obj.longOrNull("deletedAt")
+                        ?: obj.longOrNull("deleted_at")
+                        ?: 0L,
                     reason = obj.stringOrNull("reason").orEmpty(),
                     authorizedCascadeUuids = cascades
                 )
