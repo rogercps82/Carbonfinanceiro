@@ -211,6 +211,34 @@ class AdxReceiverEngine(
             )
         }
 
+        // Persist a recoverable package marker BEFORE any entity mapping can reference packageId.
+        // If Android terminates the process mid-import, mappings will never point to a missing
+        // package-history row. PARTIAL_ACK is intentionally used as the valid in-progress state;
+        // the final signed receipt replaces it with the actual terminal status.
+        if (!dryRun) {
+            runInTransaction {
+                adxReceiverDao.upsertPackageHistory(
+                    AdxPackageHistoryEntity(
+                        packageId = pkg.manifest.packageId,
+                        sourceApp = pkg.manifest.sourceApp,
+                        protocolVersion = pkg.manifest.protocolVersion,
+                        syncType = pkg.manifest.syncType.name,
+                        profile = pkg.manifest.profile,
+                        packageDigest = pkg.integrity.rootDigest,
+                        overallStatus = AdxReceiptStatusV1.PARTIAL_ACK.name,
+                        confirmedCursor = null,
+                        acceptedCount = 0,
+                        updatedCount = 0,
+                        duplicateCount = 0,
+                        deletedCount = 0,
+                        rejectedCount = 0,
+                        conflictCount = 0,
+                        processedAtMillis = now
+                    )
+                )
+            }
+        }
+
         // Load current local VexFin state (preserving existing user records untouched)
         val existingMappings = adxReceiverDao.getAllMappingsOnce().associateBy { it.syncUuid }.toMutableMap()
         val existingPeriods = periodDao.getPeriodsOnce()

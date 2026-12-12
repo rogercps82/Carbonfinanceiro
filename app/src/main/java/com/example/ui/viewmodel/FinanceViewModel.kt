@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AccountEntity
@@ -54,6 +55,7 @@ import com.example.integration.adx.AdxDiagnosticPreview
 import com.example.integration.adx.AdxReceipt
 import com.example.integration.adx.AdxReceiptV1
 import com.example.integration.adx.AndroidKeystoreAdxTrustStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -149,9 +151,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         db = database,
         adxTrustStore = trustStore,
         onDataCommitted = { reason ->
-            viewModelScope.launch {
-                backupCoordinator.onDatabaseCommitted(reasonOverride = reason)
-            }
+            syncBackupAfterDatabaseCommit(reason)
         }
     )
 
@@ -335,11 +335,9 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         VexFinRevisionSqliteBridge.TRACKED_TABLES.toTypedArray()
     ) {
         override fun onInvalidated(tables: Set<String>) {
-            viewModelScope.launch {
-                backupCoordinator.onDatabaseCommitted(
-                    reasonOverride = tables.firstOrNull()?.let { "ROOM_${it.uppercase()}" }
-                )
-            }
+            syncBackupAfterDatabaseCommit(
+                tables.firstOrNull()?.let { "ROOM_${it.uppercase()}" }
+            )
         }
     }
 
@@ -359,6 +357,24 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             repository.ensureStructuralDefaults()
             backupManager.recoverPendingAttachmentPromotionIfNeeded()
             backupCoordinator.initializeAndSyncWithDatabase()
+        }
+    }
+
+    /**
+     * Backup bookkeeping is secondary to a committed financial operation. A failure while
+     * synchronizing revision/pending metadata must never escape a ViewModel coroutine and crash
+     * the whole application after the user's financial write has already committed.
+     */
+    private fun syncBackupAfterDatabaseCommit(reason: String?) {
+        viewModelScope.launch {
+            try {
+                backupCoordinator.onDatabaseCommitted(reasonOverride = reason)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("VexFinBackup", "Falha ao sincronizar estado do backup após gravação financeira.", error)
+                _feedback.value = "Dados salvos. Não foi possível atualizar o estado do backup; seus lançamentos foram preservados."
+            }
         }
     }
 

@@ -481,6 +481,29 @@ class VexFinBackupExportInvalidRefRegressionTest {
     }
 
     @Test
+    fun `legacy ADX mapping with missing package history is preserved in a valid backup`() = runBlocking {
+        val mapping = com.example.data.local.AdxEntityMappingEntity(
+            syncUuid = "legacy-sync-uuid",
+            sourceApp = "com.example.autovex",
+            entityType = "vehicles",
+            localTable = "vehicles",
+            localEntityId = "vehicle-existing",
+            contentDigest = "a".repeat(64),
+            lastPackageId = "package-history-missing-legacy"
+        )
+        database.adxReceiverDao().upsertMapping(mapping)
+
+        val target = performManualExport("legacy_adx_mapping.vexfin")
+        val decoded = VexFinBackupCodec.decodeAndValidate(target.writtenBytes)
+        assertTrue("Legacy ADX mapping must not block backup: $decoded",
+            decoded is VexFinBackupValidationResult.Valid)
+        val backup = (decoded as VexFinBackupValidationResult.Valid).backup
+        val restoredMapping = backup.payload.adxEntityMappings.single { it.syncUuid == mapping.syncUuid }
+        assertEquals(mapping.lastPackageId, restoredMapping.lastPackageId)
+        assertEquals(mapping.localEntityId, restoredMapping.localEntityId)
+    }
+
+    @Test
     fun `scenario E - cancelled SAF target, failing SAF write, and corrupted orphan row behave safely without recording export`() = runBlocking {
         val accRes = repository.createAccount(
             name = "Conta Testes E",
