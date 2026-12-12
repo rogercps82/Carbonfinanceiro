@@ -56,6 +56,7 @@ import com.example.integration.adx.AdxReceipt
 import com.example.integration.adx.AdxReceiptV1
 import com.example.integration.adx.AndroidKeystoreAdxTrustStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -139,7 +140,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         filesDir = application.filesDir,
         backupManager = backupManager,
         revisionSource = revisionSource,
-        scope = viewModelScope,
+        scope = guardedViewModelScope,
         systemJobSchedulerHook = { delayMs ->
             VexFinAutoBackupJobService.schedule(application, minimumLatencyMs = delayMs)
         }
@@ -184,6 +185,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     private val _periodFilter = MutableStateFlow(FinancialPeriodFilter())
     private val _reportFilter = MutableStateFlow(AdvancedReportFilter())
     private val _feedback = MutableStateFlow<String?>(null)
+
+    // A failed screen operation must be reported instead of escaping as an uncaught
+    // exception and terminating the process. Cancellation is not reported as an error.
+    private val operationExceptionHandler = CoroutineExceptionHandler { _, error ->
+        if (error !is CancellationException) {
+            Log.e("VexFinOperation", "Falha inesperada em uma operação do VexFin.", error)
+            _feedback.value =
+                "Ocorreu uma falha inesperada. Confira se a operação foi salva antes de tentar novamente."
+        }
+    }
+    private val guardedViewModelScope = viewModelScope + operationExceptionHandler
     private val _pendingConflict = MutableStateFlow<PendingPeriodConflict?>(null)
     private val _lastAdxReceipt = MutableStateFlow<AdxReceipt?>(null)
 
@@ -326,7 +338,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             selectedPeriodAuditLogs = controls.periodLogs
         )
     }.stateIn(
-        scope = viewModelScope,
+        scope = guardedViewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = FinanceUiState()
     )
@@ -343,7 +355,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         database.invalidationTracker.addObserver(roomTableRevisionObserver)
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupCoordinator.state
                 .map { it.manualBackupPending to it.currentRevision }
                 .distinctUntilChanged()
@@ -353,7 +365,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
         }
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             repository.ensureStructuralDefaults()
             backupManager.recoverPendingAttachmentPromotionIfNeeded()
             backupCoordinator.initializeAndSyncWithDatabase()
@@ -366,7 +378,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
      * the whole application after the user's financial write has already committed.
      */
     private fun syncBackupAfterDatabaseCommit(reason: String?) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             try {
                 backupCoordinator.onDatabaseCommitted(reasonOverride = reason)
             } catch (cancelled: CancellationException) {
@@ -486,7 +498,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         dueDay: Int?,
         lastFourDigits: String
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(
                 repository.createAccount(
                     name = name,
@@ -516,7 +528,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         installments: Int,
         manualPeriodOverride: Boolean = false
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.createTransaction(
                 title = title,
                 notes = notes,
@@ -567,7 +579,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         manualPeriodOverride: Boolean = false,
         onSuccess: () -> Unit = {}
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.updateTransaction(
                 transactionId = transactionId,
                 title = title,
@@ -625,7 +637,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         manualPeriodOverride: Boolean = false,
         onSuccess: () -> Unit = {}
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.cancelTransaction(
                 transactionId = transactionId,
                 reason = reason,
@@ -667,7 +679,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         colorHex: Long,
         onResult: (OperationResult<CategoryEntity>) -> Unit = {}
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.createCategory(name, type, iconKey, colorHex)
             handleResult(res)
             onResult(res)
@@ -681,7 +693,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         colorHex: Long? = null,
         onResult: (OperationResult<CategoryEntity>) -> Unit = {}
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.renameCategory(categoryId, newName, iconKey, colorHex)
             handleResult(res)
             onResult(res)
@@ -689,19 +701,19 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setCategoryArchived(categoryId: String, archived: Boolean) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.setCategoryArchived(categoryId, archived))
         }
     }
 
     fun deleteCustomCategoryIfUnused(categoryId: String) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.deleteCustomCategoryIfUnused(categoryId))
         }
     }
 
     fun settleTransaction(transactionId: String, amountCents: Long, manualPeriodOverride: Boolean = false) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.settleTransaction(transactionId, amountCents, manualPeriodOverride)
             if (res is OperationResult.PeriodConflict) {
                 _pendingConflict.value = PendingPeriodConflict(
@@ -726,7 +738,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         description: String,
         manualPeriodOverride: Boolean = false
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.createTransfer(
                 fromAccountId = fromId,
                 toAccountId = toId,
@@ -751,7 +763,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addVehicle(name: String, plate: String, odometerKm: Double, ratePerKmCents: Long) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.createVehicle(name, plate, odometerKm, ratePerKmCents))
         }
     }
@@ -768,7 +780,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         accountId: String?,
         manualPeriodOverride: Boolean = false
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.registerVehicleEvent(
                 vehicleId = vehicleId,
                 costType = costType,
@@ -809,7 +821,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun requestReimbursement(id: String, manualPeriodOverride: Boolean = false) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.requestReimbursement(id, manualPeriodOverride = manualPeriodOverride)
             if (res is OperationResult.PeriodConflict) {
                 _pendingConflict.value = PendingPeriodConflict(
@@ -833,7 +845,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         targetAccountId: String,
         manualPeriodOverride: Boolean = false
     ) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val res = repository.receiveReimbursement(
                 reimbursementId = id,
                 receivedAmountCents = amountCents,
@@ -860,19 +872,19 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         repository.observePeriodAuditLogs(periodKey)
 
     fun updatePeriodStatus(periodKey: String, status: PeriodStatus) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.updatePeriodStatus(periodKey, status))
         }
     }
 
     fun closeOrReconcilePeriod(periodKey: String, targetStatus: PeriodStatus, note: String = "") {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.closeOrReconcilePeriod(periodKey, targetStatus, note))
         }
     }
 
     fun reopenPeriod(periodKey: String, reason: String) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             handleResult(repository.reopenPeriod(periodKey, reason))
         }
     }
@@ -901,7 +913,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun runAdxDiagnostic() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             val receipt = repository.runAdxContractDiagnostic()
             _lastAdxReceipt.value = receipt
             _feedback.value = "ADX Receipt ${receipt.receiptId}: ${receipt.status.name} (simulação de contrato)."
@@ -918,7 +930,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             statusMessage = null,
             isError = false
         )
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             try {
                 val preview = withContext(Dispatchers.IO) {
                     repository.inspectAdxPackage(fileName, packageBytes)
@@ -946,7 +958,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
         val parsed = current.preview?.parsedPackage ?: return
         if (current.isBusy || !current.preview.canConfirmImport) return
         _adxReceiverState.value = current.copy(isBusy = true, statusMessage = null, isError = false)
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             try {
                 val attachmentsDir = File(getApplication<Application>().filesDir, "adx_attachments")
                 val receipt = withContext(Dispatchers.IO) {
@@ -993,14 +1005,14 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadDemoData() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             repository.loadExplicitDemoDataset()
             _feedback.value = "Dados demonstrativos carregados (identificados como DEMO)."
         }
     }
 
     fun clearDemoData() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             repository.clearDemoDataset()
             _feedback.value = "Dados demonstrativos removidos."
         }
@@ -1011,25 +1023,25 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     // -------------------------------------------------------------------------
 
     fun startVexFinBackupExport() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.startExportPreparation()
         }
     }
 
     fun completeVexFinBackupExport(target: VexFinSafWriteTarget) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.completeExportToSafTarget(target)
         }
     }
 
     fun onVexFinBackupExportCancelled() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.onExportCancelledAndSync()
         }
     }
 
     fun triggerAutoBackupNow() {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupCoordinator.runAutoBackupNow(triggerSource = "USER_REQUEST")
         }
     }
@@ -1040,7 +1052,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
             _feedback.value = "Cópia automática selecionada não está mais disponível no armazenamento interno."
             return
         }
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.inspectInternalAutoBackupFile(file)
         }
     }
@@ -1050,7 +1062,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun inspectVexFinBackupSource(source: VexFinSafReadSource) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.inspectSelectedRestoreSource(source)
         }
     }
@@ -1060,7 +1072,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun confirmVexFinBackupRestore(explicitOverwriteConfirmation: Boolean) {
-        viewModelScope.launch {
+        guardedViewModelScope.launch {
             backupController.executePendingRestore(explicitOverwriteConfirmation)
         }
     }
