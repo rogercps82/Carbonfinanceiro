@@ -130,6 +130,17 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
     private val trustStore = AndroidKeystoreAdxTrustStore(application)
     private val revisionSource = RoomSqliteRevisionSource(database)
 
+    // Initialize feedback and the guarded scope before constructing components that receive it.
+    private val _feedback = MutableStateFlow<String?>(null)
+    private val operationExceptionHandler = CoroutineExceptionHandler { _, error ->
+        if (error !is CancellationException) {
+            Log.e("VexFinOperation", "Falha inesperada em uma operação do VexFin.", error)
+            _feedback.value =
+                "Ocorreu uma falha inesperada. Confira se a operação foi salva antes de tentar novamente."
+        }
+    }
+    private val guardedViewModelScope = viewModelScope + operationExceptionHandler
+
     private val backupManager: VexFinBackupManager = VexFinBackupManager.create(
         context = application,
         database = database,
@@ -184,18 +195,6 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
 
     private val _periodFilter = MutableStateFlow(FinancialPeriodFilter())
     private val _reportFilter = MutableStateFlow(AdvancedReportFilter())
-    private val _feedback = MutableStateFlow<String?>(null)
-
-    // A failed screen operation must be reported instead of escaping as an uncaught
-    // exception and terminating the process. Cancellation is not reported as an error.
-    private val operationExceptionHandler = CoroutineExceptionHandler { _, error ->
-        if (error !is CancellationException) {
-            Log.e("VexFinOperation", "Falha inesperada em uma operação do VexFin.", error)
-            _feedback.value =
-                "Ocorreu uma falha inesperada. Confira se a operação foi salva antes de tentar novamente."
-        }
-    }
-    private val guardedViewModelScope = viewModelScope + operationExceptionHandler
     private val _pendingConflict = MutableStateFlow<PendingPeriodConflict?>(null)
     private val _lastAdxReceipt = MutableStateFlow<AdxReceipt?>(null)
 
