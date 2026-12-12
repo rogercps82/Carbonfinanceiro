@@ -57,6 +57,7 @@ import com.example.integration.adx.AdxReceiptV1
 import com.example.integration.adx.AndroidKeystoreAdxTrustStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -139,7 +140,7 @@ class FinanceViewModel(application: Application) : AndroidViewModel(application)
                 "Ocorreu uma falha inesperada. Confira se a operação foi salva antes de tentar novamente."
         }
     }
-    private val guardedViewModelScope = viewModelScope + operationExceptionHandler
+    private val guardedViewModelScope = CoroutineScope(viewModelScope.coroutineContext + operationExceptionHandler)
 
     private val backupManager: VexFinBackupManager = VexFinBackupManager.create(
         context = application,
