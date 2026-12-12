@@ -191,13 +191,31 @@ class VexFinBackupCoordinator(
      * do not generate excessive redundant copies.
      */
     fun scheduleDebouncedAutoBackup() {
-        systemJobSchedulerHook?.invoke(debounceMillis)
+        // WorkManager scheduling is an optimization; a scheduler failure must not escape a
+        // committed financial operation or prevent the in-process fallback from running.
+        runCatching { systemJobSchedulerHook?.invoke(debounceMillis) }
         debouncedAutoBackupJob?.cancel()
         debouncedAutoBackupJob = scope.launch(ioDispatcher) {
-            if (debounceMillis > 0L) {
-                delay(debounceMillis)
+            try {
+                if (debounceMillis > 0L) {
+                    delay(debounceMillis)
+                }
+                runAutoBackupNow(triggerSource = "DEBOUNCED_AUTO")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Backup failures are recorded when possible, but must never crash the host app.
+                val revision = runCatching { revisionSource.readRevisionState().dataRevision }
+                    .getOrDefault(_state.value.currentRevision)
+                runCatching {
+                    recordAutoBackupFailure(
+                        revision = revision,
+                        errorMessage = "Falha inesperada no backup automático: ${error.message ?: error.javaClass.simpleName}",
+                        spaceWarning = null,
+                        report = null
+                    )
+                }
             }
-            runAutoBackupNow(triggerSource = "DEBOUNCED_AUTO")
         }
     }
 
