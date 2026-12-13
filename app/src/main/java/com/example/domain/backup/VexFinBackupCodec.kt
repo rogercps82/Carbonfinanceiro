@@ -658,11 +658,10 @@ object VexFinBackupCodec {
         }
 
         // 5. ADX receiver metadata cross-references
-        payload.adxEntityMappings.forEach { mapping ->
-            if (mapping.lastPackageId.isBlank() || mapping.lastPackageId !in adxPackageIds) {
-                errors.add("Referência inválida em adx_entity_mappings('${mapping.syncUuid}').lastPackageId = '${mapping.lastPackageId}'.")
-            }
-        }
+        // lastPackageId is provenance metadata, not a required parent for the mapped financial
+        // record. Older builds could persist a mapping before package history was committed.
+        // Preserve the original value verbatim in the backup instead of fabricating history or
+        // dropping the mapping; package references in conflicts/receipts remain strict below.
         payload.adxConflicts.forEach { conflict ->
             if (conflict.packageId.isBlank() || conflict.packageId !in adxPackageIds) {
                 errors.add("Referência inválida em adx_conflicts('${conflict.id}').packageId = '${conflict.packageId}'.")
